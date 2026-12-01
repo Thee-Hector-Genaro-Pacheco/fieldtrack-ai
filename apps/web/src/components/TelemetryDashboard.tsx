@@ -9,6 +9,7 @@ import { MapPanel } from './MapPanel';
 import { CameraPanel } from './CameraPanel';
 import { MotionPanel } from './MotionPanel';
 import { HandCounterPanel } from './HandCounterPanel';
+import { LedColorPanel } from './LedColorPanel';
 import { AlertTriangle, ShieldAlert, AlertCircle, WifiOff, Terminal } from 'lucide-react';
 
 export const TelemetryDashboard: React.FC = () => {
@@ -108,6 +109,7 @@ export const TelemetryDashboard: React.FC = () => {
         <MotionPanel />
         <CameraPanel />
         <MapPanel data={data} loading={loading} />
+        <LedColorPanel />
       </main>
 
       {/* Privacy Notice Banner */}

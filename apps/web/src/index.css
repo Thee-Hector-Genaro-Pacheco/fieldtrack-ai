@@ -2248,3 +2248,131 @@ body {
     gap: 12px;
   }
 }
+
+/* ----------------------------------------------------
+   LED Color Panel
+---------------------------------------------------- */
+
+.led-panel-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.led-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.led-driver-badge {
+  font-size: 12px;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+
+.led-body {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.led-swatch {
+  width: 88px;
+  height: 88px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  transition: background-color 0.1s, box-shadow 0.1s, opacity 0.1s;
+}
+
+.led-controls {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.led-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.led-field-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 1px;
+}
+
+.led-color-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.led-color-input {
+  width: 48px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  cursor: pointer;
+}
+
+.led-hex {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.led-brightness-input {
+  width: 100%;
+  accent-color: var(--color-cyan);
+}
+
+.led-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.led-preset-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 6px 14px;
+  border-radius: 4px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-speed);
+}
+
+.led-preset-btn:hover {
+  border-color: var(--color-cyan);
+}
+
+.led-preset-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.led-off-btn:hover {
+  border-color: var(--color-red);
+  color: var(--color-red);
+}
+
+.led-error {
+  margin-top: 16px;
+}

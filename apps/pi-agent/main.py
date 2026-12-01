@@ -21,11 +21,12 @@ from motion_service import (
     stop_motion_service,
 )
 from rgb_service import (
+    UnknownZoneError,
     get_rgb_service,
     start_rgb_service,
     stop_rgb_service,
 )
-from models import Telemetry, CameraStatus, SnapshotResponse, MotionStatus, MotionEvent, RGBStatus
+from models import Telemetry, CameraStatus, SnapshotResponse, MotionStatus, MotionEvent, RGBStatus, RGBColorRequest
 
 # Configure logging
 logging.basicConfig(
@@ -229,6 +230,20 @@ def set_rgb_state(state: str) -> RGBStatus:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to set RGB state: {e}")
+
+
+@app.post("/rgb/color", response_model=RGBStatus)
+def set_rgb_color(req: RGBColorRequest) -> RGBStatus:
+    try:
+        rgb = get_rgb_service()
+        rgb.set_color(req.r, req.g, req.b, req.brightness, zone=req.zone)
+        return rgb.get_status()
+    except UnknownZoneError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to set RGB color: {e}")
 
 
 @app.post("/rgb/test", response_model=RGBStatus)

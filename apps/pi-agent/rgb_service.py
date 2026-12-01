@@ -5,9 +5,9 @@ import threading
 import logging
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Optional, Tuple, List
+from typing import Dict, Iterable, Optional, Tuple, List
 
-from models import RGBStatus
+from models import RGBStatus, RGBZoneStatus
 
 logger = logging.getLogger("pi-agent")
 
@@ -26,6 +26,34 @@ VALID_STATES = {
     "error",
     "off",
 }
+
+# Custom solid colour set via POST /rgb/color. Not in VALID_STATES because it
+# needs an RGB payload, so /rgb/state/color is rejected.
+COLOR_STATE = "color"
+
+# Lighting zones are named groups of pixel indices. "fieldtrack" covers the whole
+# Freenove 8-LED module; more zones can be added with RGBService.register_zone().
+DEFAULT_ZONE = "fieldtrack"
+
+MAX_BRIGHTNESS = 0.2
+
+VALID_COLOR_ORDERS = {"RGB", "RBG", "GRB", "GBR", "BRG", "BGR"}
+
+
+class UnknownZoneError(LookupError):
+    pass
+
+
+def _read_board_model() -> str:
+    try:
+        with open("/proc/device-tree/model", "r") as f:
+            return f.read().strip("\x00\n ")
+    except OSError:
+        return ""
+
+
+def is_raspberry_pi_5() -> bool:
+    return "Raspberry Pi 5" in _read_board_model()
 
 
 class BaseRGBDriver(ABC):
@@ -50,6 +78,75 @@ class BaseRGBDriver(ABC):
     def close(self) -> None:
         """Clean up driver resources."""
         pass
+
+
+class Pi5RGBDriver(BaseRGBDriver):
+    """
+    Raspberry Pi 5 WS2812 driver using the RP1 PIO via
+    Adafruit-Blinka-Raspberry-Pi5-Neopixel, following Adafruit's Pi5Pixelbuf example.
+    Brightness is applied by RGBService before set_pixel, so the pixelbuf runs at 1.0.
+    """
+
+    def __init__(self, gpio_pin: int = 18, pixel_count: int = 8, color_order: str = "GRB"):
+        self.gpio_pin = gpio_pin
+        self.pixel_count = pixel_count
+        self.color_order = color_order
+        self._pixels = None
+
+        if not is_raspberry_pi_5():
+            raise RuntimeError("Pi 5 RGB driver requires a Raspberry Pi 5")
+
+        try:
+            import adafruit_pixelbuf  # type: ignore
+            import board  # type: ignore
+            from adafruit_raspberry_pi5_neopixel_write import neopixel_write  # type: ignore
+
+            pin = getattr(board, f"D{gpio_pin}")
+
+            class Pi5Pixelbuf(adafruit_pixelbuf.PixelBuf):
+                def __init__(self, pin, size, **kwargs):
+                    self._pin = pin
+                    super().__init__(size=size, **kwargs)
+
+                def _transmit(self, buf):
+                    neopixel_write(self._pin, buf)
+
+            self._pixels = Pi5Pixelbuf(
+                pin,
+                pixel_count,
+                auto_write=False,
+                byteorder=color_order,
+                brightness=1.0,
+            )
+            self._pixels.fill((0, 0, 0))
+            self._pixels.show()
+            logger.info(
+                f"[RGB SERVICE] Pi 5 WS2812 driver initialized on BCM GPIO{gpio_pin} "
+                f"with {pixel_count} pixels ({color_order})."
+            )
+        except Exception as e:
+            raise RuntimeError(f"Failed to initialize Pi 5 WS2812 strip on BCM GPIO{gpio_pin}: {e}")
+
+    def set_pixel(self, index: int, r: int, g: int, b: int) -> None:
+        if self._pixels is not None and 0 <= index < self.pixel_count:
+            self._pixels[index] = (r, g, b)
+
+    def show(self) -> None:
+        if self._pixels is not None:
+            self._pixels.show()
+
+    def clear(self) -> None:
+        if self._pixels is not None:
+            self._pixels.fill((0, 0, 0))
+            self._pixels.show()
+
+    def close(self) -> None:
+        if self._pixels is not None:
+            try:
+                self.clear()
+            except Exception:
+                pass
+            self._pixels = None
 
 
 class HardwareRGBDriver(BaseRGBDriver):
@@ -138,7 +235,18 @@ class RGBService:
         self.gpio_pin = int(os.getenv("RGB_GPIO_PIN", "18"))
         self.pixel_count = int(os.getenv("RGB_PIXEL_COUNT", "8"))
         # Default brightness strictly limited to 20% to prevent excessive current draw
-        self.brightness = min(0.2, float(os.getenv("RGB_BRIGHTNESS", "0.2")))
+        self.brightness = min(MAX_BRIGHTNESS, float(os.getenv("RGB_BRIGHTNESS", "0.2")))
+        color_order = os.getenv("RGB_COLOR_ORDER", "GRB").strip().upper()
+        if color_order not in VALID_COLOR_ORDERS:
+            logger.warning(f"[RGB SERVICE] Invalid RGB_COLOR_ORDER '{color_order}', using GRB.")
+            color_order = "GRB"
+        self.color_order = color_order
+        self.driver_name = "none"
+
+        # Zone layout and per-zone colours used when the baseline state is COLOR_STATE.
+        # Zones render in registration order, so a later zone paints over overlapping pixels.
+        self._zones: Dict[str, Tuple[int, ...]] = {DEFAULT_ZONE: tuple(range(self.pixel_count))}
+        self._zone_colors: Dict[str, Tuple[Tuple[int, int, int], float]] = {}
 
         # State management
         self.online = False
@@ -166,16 +274,26 @@ class RGBService:
 
     def _init_driver(self):
         try:
-            self._driver = HardwareRGBDriver(gpio_pin=self.gpio_pin, pixel_count=self.pixel_count)
+            if is_raspberry_pi_5():
+                self._driver = Pi5RGBDriver(
+                    gpio_pin=self.gpio_pin,
+                    pixel_count=self.pixel_count,
+                    color_order=self.color_order,
+                )
+                self.driver_name = "pi5"
+            else:
+                self._driver = HardwareRGBDriver(gpio_pin=self.gpio_pin, pixel_count=self.pixel_count)
+                self.driver_name = "rpi_ws281x"
             self.online = True
             self.mock_mode = False
-            logger.info(f"[RGB SERVICE] Hardware driver initialized on GPIO{self.gpio_pin}.")
+            logger.info(f"[RGB SERVICE] Active driver: {self.driver_name} on GPIO{self.gpio_pin}.")
         except Exception as e:
             self.online = True
             self.mock_mode = True
             self.last_error = f"Hardware unavailable, using mock mode: {e}"
             self._driver = MockRGBDriver(pixel_count=self.pixel_count)
-            logger.info(f"[RGB SERVICE] Hardware driver unavailable ({e}). Operating in mock mode.")
+            self.driver_name = "mock"
+            logger.info(f"[RGB SERVICE] Hardware driver unavailable ({e}). Active driver: mock.")
 
     def start(self):
         with self._lock:
@@ -230,6 +348,56 @@ class RGBService:
                 self._override_priority = PRIORITY_BASELINE
                 self._saved_override_state = None
                 logger.info(f"[RGB SERVICE] Baseline state set to '{state}'. Active overrides cleared.")
+
+    def register_zone(self, name: str, pixels: Iterable[int]) -> None:
+        """Register (or redefine) a named lighting zone covering the given pixel indices."""
+        indices = tuple(pixels)
+        if not name:
+            raise ValueError("Zone name must not be empty")
+        if not indices:
+            raise ValueError(f"Zone '{name}' must contain at least one pixel")
+        for i in indices:
+            if not 0 <= i < self.pixel_count:
+                raise ValueError(f"Pixel {i} is outside 0..{self.pixel_count - 1}")
+        with self._lock:
+            self._zones[name] = indices
+            logger.info(f"[RGB SERVICE] Zone '{name}' registered with pixels {list(indices)}.")
+
+    def get_zones(self) -> Dict[str, Tuple[int, ...]]:
+        with self._lock:
+            return dict(self._zones)
+
+    def set_color(
+        self,
+        r: int,
+        g: int,
+        b: int,
+        brightness: Optional[float] = None,
+        zone: str = DEFAULT_ZONE,
+    ) -> None:
+        """Hold a solid colour on a zone's pixels as the baseline state."""
+        for v in (r, g, b):
+            if not 0 <= v <= 255:
+                raise ValueError("RGB values must be between 0 and 255")
+        if brightness is None:
+            brightness = self.brightness
+        if not 0.0 <= brightness <= MAX_BRIGHTNESS:
+            raise ValueError(f"Brightness must be between 0.0 and {MAX_BRIGHTNESS}")
+
+        with self._lock:
+            if zone not in self._zones:
+                raise UnknownZoneError(f"Unknown zone '{zone}'. Registered zones: {sorted(self._zones)}")
+            # Coming from a named state: start from a dark strip, not stale zone colours
+            if self._baseline_state != COLOR_STATE:
+                self._zone_colors.clear()
+            self.last_updated_at = datetime.now(timezone.utc)
+            self._zone_colors[zone] = ((r, g, b), brightness)
+            self._baseline_state = COLOR_STATE
+            self._override_state = None
+            self._override_expires_at = 0.0
+            self._override_priority = PRIORITY_BASELINE
+            self._saved_override_state = None
+            logger.info(f"[RGB SERVICE] Zone '{zone}' colour set to ({r}, {g}, {b}) at brightness {brightness}.")
 
     def _apply_override(self, state: str, duration: float, priority: int):
         now = time.time()
@@ -286,15 +454,29 @@ class RGBService:
     def get_status(self) -> RGBStatus:
         with self._lock:
             current_st = self._get_active_state_unlocked()
+            is_color = current_st == COLOR_STATE
+            zones = {}
+            for name, pixels in self._zones.items():
+                entry = self._zone_colors.get(name) if is_color else None
+                zones[name] = RGBZoneStatus(
+                    pixels=list(pixels),
+                    color=list(entry[0]) if entry else None,
+                    brightness=entry[1] if entry else None,
+                )
+            default = zones[DEFAULT_ZONE]
             return RGBStatus(
                 online=self.online,
                 mock_mode=self.mock_mode,
                 gpio_pin=self.gpio_pin,
                 pixel_count=self.pixel_count,
                 current_state=current_st,
-                brightness=self.brightness,
+                brightness=default.brightness if default.brightness is not None else self.brightness,
                 last_error=self.last_error,
                 last_updated_at=self.last_updated_at,
+                driver=self.driver_name,
+                color_order=self.color_order,
+                color=default.color,
+                zones=zones,
             )
 
     def _get_active_state_unlocked(self) -> str:
@@ -339,10 +521,15 @@ class RGBService:
                 state = self._get_active_state_unlocked()
                 b_factor = self.brightness
                 driver = self._driver
+                zone_frame = (
+                    [(pixels, *self._zone_colors[z]) for z, pixels in self._zones.items() if z in self._zone_colors]
+                    if state == COLOR_STATE
+                    else []
+                )
 
             if driver is not None:
                 try:
-                    self._render_frame(driver, state, frame_idx, b_factor)
+                    self._render_frame(driver, state, frame_idx, b_factor, zone_frame)
                 except Exception as e:
                     logger.error(f"[RGB SERVICE] Rendering error: {e}")
 
@@ -351,14 +538,21 @@ class RGBService:
             sleep_t = max(0.005, frame_time - elapsed)
             time.sleep(sleep_t)
 
-    def _render_frame(self, driver: BaseRGBDriver, state: str, frame_idx: int, brightness: float):
+    def _render_frame(
+        self,
+        driver: BaseRGBDriver,
+        state: str,
+        frame_idx: int,
+        brightness: float,
+        zone_frame: Optional[List[Tuple[Tuple[int, ...], Tuple[int, int, int], float]]] = None,
+    ):
         n = self.pixel_count
 
-        def scale(r: int, g: int, b: int) -> Tuple[int, int, int]:
+        def scale(r: int, g: int, b: int, factor: float = brightness) -> Tuple[int, int, int]:
             return (
-                max(0, min(255, int(r * brightness))),
-                max(0, min(255, int(g * brightness))),
-                max(0, min(255, int(b * brightness))),
+                max(0, min(255, int(r * factor))),
+                max(0, min(255, int(g * factor))),
+                max(0, min(255, int(b * factor))),
             )
 
         if state == "boot":
@@ -403,6 +597,16 @@ class RGBService:
             rgb = scale(255, 0, 0)
             for i in range(n):
                 driver.set_pixel(i, *rgb)
+            driver.show()
+
+        elif state == COLOR_STATE:
+            # Pixels outside every coloured zone stay dark
+            for i in range(n):
+                driver.set_pixel(i, 0, 0, 0)
+            for pixels, color, zone_brightness in zone_frame or []:
+                rgb = scale(*color, factor=zone_brightness)
+                for i in pixels:
+                    driver.set_pixel(i, *rgb)
             driver.show()
 
         elif state == "off":

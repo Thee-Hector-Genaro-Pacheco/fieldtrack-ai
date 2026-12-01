@@ -1,6 +1,7 @@
 import type { TelemetryResponse } from '../types/telemetry';
 import type { CameraStatusResponse, SnapshotResponse } from '../types/camera';
 import type { MotionStatusResponse, MotionEvent } from '../types/motion';
+import type { RGBStatusResponse, RGBColorRequest } from '../types/rgb';
 
 const getHost = () =>
   typeof window !== 'undefined' && window.location.hostname
@@ -108,4 +109,40 @@ export async function triggerTestMotionEvent(): Promise<MotionEvent> {
     throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
   }
   return response.json();
+}
+
+// fetch() rejects with a TypeError when the agent can't be reached at all
+async function rgbRequest(path: string, init?: RequestInit): Promise<RGBStatusResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, init);
+  } catch {
+    throw new Error(`Pi agent unreachable at ${API_BASE_URL}`);
+  }
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const detail = Array.isArray(errorData.detail)
+      ? errorData.detail.map((d: { msg?: string }) => d.msg).join(', ')
+      : errorData.detail;
+    throw new Error(detail || `HTTP error! status: ${response.status}`);
+  }
+  return response.json();
+}
+
+export function fetchRgbStatus(): Promise<RGBStatusResponse> {
+  return rgbRequest('/rgb/status');
+}
+
+export function setRgbColor(color: RGBColorRequest): Promise<RGBStatusResponse> {
+  return rgbRequest('/rgb/color', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(color),
+  });
+}
+
+export function turnRgbOff(): Promise<RGBStatusResponse> {
+  return rgbRequest('/rgb/off', { method: 'POST' });
 }

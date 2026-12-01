@@ -1,6 +1,6 @@
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel
+from typing import Dict, List, Optional
+from pydantic import BaseModel, Field
 
 
 class DeviceHealth(BaseModel):
@@ -80,6 +80,12 @@ class MotionEvent(BaseModel):
     simulated: bool = False
 
 
+class RGBZoneStatus(BaseModel):
+    pixels: List[int]
+    color: Optional[List[int]] = None
+    brightness: Optional[float] = None
+
+
 class RGBStatus(BaseModel):
     online: bool
     mock_mode: bool
@@ -89,3 +95,15 @@ class RGBStatus(BaseModel):
     brightness: float
     last_error: Optional[str]
     last_updated_at: datetime
+    driver: str = "mock"
+    color_order: str = "GRB"
+    color: Optional[List[int]] = None
+    zones: Dict[str, RGBZoneStatus] = {}
+
+
+class RGBColorRequest(BaseModel):
+    r: int = Field(..., ge=0, le=255)
+    g: int = Field(..., ge=0, le=255)
+    b: int = Field(..., ge=0, le=255)
+    brightness: float = Field(0.2, ge=0.0, le=0.2)
+    zone: str = Field("fieldtrack", min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
