@@ -42,6 +42,14 @@ const MapController: React.FC<{ center: [number, number] }> = ({ center }) => {
   return null;
 };
 
+// Defaults to OpenStreetMap's standard tiles, which need no API key.
+// Override with VITE_MAP_TILE_URL / VITE_MAP_ATTRIBUTION for another provider.
+const MAP_TILE_URL: string =
+  import.meta.env.VITE_MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const MAP_ATTRIBUTION: string =
+  import.meta.env.VITE_MAP_ATTRIBUTION ||
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
 export const MapPanel: React.FC<MapPanelProps> = ({ data, loading }) => {
   const isMock = data?.source === 'mock' || data?.device_health?.gps_mode === 'mock';
   const hasFix = data?.fix ?? false;
@@ -108,8 +116,8 @@ export const MapPanel: React.FC<MapPanelProps> = ({ data, loading }) => {
             >
               <MapController center={center} />
               <TileLayer
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-                url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+                attribution={MAP_ATTRIBUTION}
+                url={MAP_TILE_URL}
                 maxZoom={18}
               />
 

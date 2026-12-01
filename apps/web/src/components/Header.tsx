@@ -57,6 +57,12 @@ export const Header: React.FC<HeaderProps> = ({ data, isConnected }) => {
   };
 
   const getFixBadge = () => {
+    // Mock telemetry always reports a "fix"; never present it as a real one
+    const src = data?.source ?? 'mock';
+    const isLive = src === 'live' || src === 'hardware';
+    if (!isLive) {
+      return <StatusBadge label="SIMULATED GPS" status="warning" />;
+    }
     const hasFix = data?.fix ?? false;
     return (
       <StatusBadge

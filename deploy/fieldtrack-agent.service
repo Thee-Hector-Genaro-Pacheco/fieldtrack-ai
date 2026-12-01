@@ -1,0 +1,37 @@
+# FieldTrack AI Pi agent (FastAPI on :8000)
+# Install steps: deploy/README.md. Paths assume user "hector" and the repo at
+# /home/hector/Projects/fieldtrack-ai; edit User/Group/paths if yours differ.
+
+[Unit]
+Description=FieldTrack AI Pi agent
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=hector
+Group=hector
+# Serial (GPS), camera, GPIO17 + RP1 PIO (PIR, LEDs), I2C (LCD)
+SupplementaryGroups=dialout video gpio i2c
+WorkingDirectory=/home/hector/Projects/fieldtrack-ai/apps/pi-agent
+# The agent loads .env itself; Environment= lines here would override it
+ExecStart=/home/hector/Projects/fieldtrack-ai/apps/pi-agent/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
+Environment=PYTHONUNBUFFERED=1
+
+Restart=on-failure
+RestartSec=5
+
+# SIGTERM -> graceful shutdown that releases GPIO, camera, serial and LEDs.
+# If it hasn't exited after 20s, systemd SIGKILLs the whole process group.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=20
+
+# Must stay false: the single-instance lock lives in /tmp and has to be the
+# same file a manually started agent sees
+PrivateTmp=false
+
+[Install]
+WantedBy=multi-user.target

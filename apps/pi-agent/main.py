@@ -8,6 +8,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 
+from agent_runtime import InstanceLock, install_shutdown_hook, load_env, shutdown_requested
+
+# Load .env before any service reads its settings (real env vars still win)
+load_env()
+
 from gps_reader import get_telemetry, start_gps_reader, stop_gps_reader
 from camera_service import (
     get_camera_service,
@@ -38,29 +43,46 @@ logger = logging.getLogger("pi-agent")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup lifecycle
-    logger.info("Initializing GPS telemetry background service...")
-    start_gps_reader()
-    logger.info("Initializing Live Camera service...")
-    start_camera_service()
-    logger.info("Initializing LCD service...")
-    start_lcd_service()
-    logger.info("Initializing PIR Motion Sensor service...")
-    start_motion_service()
-    logger.info("Initializing RGB LED service...")
-    start_rgb_service()
-    yield
-    # Shutdown lifecycle
-    logger.info("Shutting down RGB LED service...")
-    stop_rgb_service()
-    logger.info("Shutting down PIR Motion Sensor service...")
-    stop_motion_service()
-    logger.info("Shutting down LCD service...")
-    stop_lcd_service()
-    logger.info("Shutting down Live Camera service...")
-    stop_camera_service()
-    logger.info("Shutting down GPS telemetry background service...")
-    stop_gps_reader()
+    # Refuse to start a second agent before touching GPIO, camera or serial
+    lock = InstanceLock()
+    try:
+        lock.acquire()
+    except RuntimeError as e:
+        logger.error(f"[STARTUP] {e}")
+        raise
+    restore_signals = install_shutdown_hook()
+
+    try:
+        logger.info("Initializing GPS telemetry background service...")
+        start_gps_reader()
+        logger.info("Initializing Live Camera service...")
+        start_camera_service()
+        logger.info("Initializing LCD service...")
+        start_lcd_service()
+        logger.info("Initializing PIR Motion Sensor service...")
+        start_motion_service()
+        logger.info("Initializing RGB LED service...")
+        start_rgb_service()
+        yield
+    finally:
+        # Each stop runs even if an earlier one fails, so GPIO, camera and
+        # serial are always released
+        shutdown_requested.set()
+        for name, stop in (
+            ("RGB LED", stop_rgb_service),
+            ("PIR Motion Sensor", stop_motion_service),
+            ("LCD", stop_lcd_service),
+            ("Live Camera", stop_camera_service),
+            ("GPS telemetry", stop_gps_reader),
+        ):
+            logger.info(f"Shutting down {name} service...")
+            try:
+                stop()
+            except Exception as e:
+                logger.error(f"Error stopping {name} service: {e}")
+        restore_signals()
+        lock.release()
+        logger.info("Agent shutdown complete.")
 
 
 app = FastAPI(
@@ -134,7 +156,9 @@ def camera_status() -> CameraStatus:
 
 async def generate_mjpeg_stream():
     camera = get_camera_service()
-    while True:
+    # End the response on SIGTERM/SIGINT; otherwise uvicorn waits forever for
+    # this connection and never runs lifespan shutdown
+    while not shutdown_requested.is_set():
         try:
             frame_bytes = camera.get_current_frame()
             if frame_bytes is not None:
@@ -276,3 +300,14 @@ def rgb_off() -> RGBStatus:
     rgb = get_rgb_service()
     rgb.turn_off()
     return rgb.get_status()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "main:app",
+        host=os.getenv("AGENT_HOST", "0.0.0.0"),
+        port=int(os.getenv("AGENT_PORT", "8000")),
+        timeout_graceful_shutdown=5,
+    )

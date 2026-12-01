@@ -1,14 +1,93 @@
 import os
+import re
 import time
 import cv2
 import threading
 import logging
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 from collections import deque
 from models import CameraStatus, SnapshotResponse
 
 logger = logging.getLogger("pi-agent")
+
+V4L_BY_ID_DIR = "/dev/v4l/by-id"
+SYSFS_V4L_DIR = "/sys/class/video4linux"
+FALLBACK_DEVICE = "/dev/video0"
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def find_camera_by_name(
+    name: str,
+    by_id_dir: str = V4L_BY_ID_DIR,
+    sysfs_dir: str = SYSFS_V4L_DIR,
+) -> Optional[str]:
+    """Find a camera's capture node by name.
+
+    Prefers the stable /dev/v4l/by-id/*-video-index0 link (index0 is the capture
+    node; index1 is UVC metadata). Falls back to /sys/class/video4linux names.
+    """
+    key = _normalize(name)
+    if not key:
+        return None
+
+    try:
+        entries = sorted(os.listdir(by_id_dir))
+    except OSError:
+        entries = []
+    for entry in entries:
+        if entry.endswith("-video-index0") and key in _normalize(entry):
+            return os.path.join(by_id_dir, entry)
+
+    try:
+        nodes = [n for n in os.listdir(sysfs_dir) if re.fullmatch(r"video\d+", n)]
+    except OSError:
+        nodes = []
+    for node in sorted(nodes, key=lambda n: int(n[5:])):
+        try:
+            with open(os.path.join(sysfs_dir, node, "name")) as f:
+                node_name = f.read().strip()
+            index_path = os.path.join(sysfs_dir, node, "index")
+            index = "0"
+            if os.path.exists(index_path):
+                with open(index_path) as f:
+                    index = f.read().strip()
+        except OSError:
+            continue
+        if index == "0" and key in _normalize(node_name):
+            return f"/dev/{node}"
+    return None
+
+
+def camera_candidates(configured: Optional[str], name: str, **dirs) -> List[str]:
+    """Devices to try in order: CAMERA_DEVICE, then auto-detection by CAMERA_NAME,
+    then /dev/video0 when nothing else is known."""
+    candidates: List[str] = []
+    if configured:
+        candidates.append(configured)
+    detected = find_camera_by_name(name, **dirs)
+    if detected and os.path.realpath(detected) not in {os.path.realpath(c) for c in candidates}:
+        candidates.append(detected)
+    if not candidates:
+        candidates.append(FALLBACK_DEVICE)
+    return candidates
+
+
+def open_target(device: str):
+    """OpenCV target for a device path: by-id symlinks are resolved and
+    /dev/videoN becomes the integer index N."""
+    resolved = os.path.realpath(device) if device.startswith("/dev/") else device
+    match = re.fullmatch(r"/dev/video(\d+)", resolved)
+    if match:
+        return int(match.group(1))
+    try:
+        return int(resolved)
+    except ValueError:
+        return resolved
+
 
 class CameraService:
     def __init__(self):
@@ -16,12 +95,14 @@ class CameraService:
         
         # Configuration
         self.enabled = os.getenv("CAMERA_ENABLED", "true").lower() in ("true", "1", "yes")
-        self.device = os.getenv("CAMERA_DEVICE", "/dev/video0")
+        # Unset CAMERA_DEVICE means auto-detect by CAMERA_NAME under /dev/v4l/by-id
+        self.configured_device = os.getenv("CAMERA_DEVICE", "").strip() or None
         self.width = int(os.getenv("CAMERA_WIDTH", "1280"))
         self.height = int(os.getenv("CAMERA_HEIGHT", "720"))
         self.fps = int(os.getenv("CAMERA_FPS", "30"))
         self.pixel_format = os.getenv("CAMERA_PIXEL_FORMAT", "MJPG").upper()
         self.camera_name = os.getenv("CAMERA_NAME", "Logitech Webcam C930e")
+        self.device = camera_candidates(self.configured_device, self.camera_name)[0]
         
         self.snapshots_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
         os.makedirs(self.snapshots_dir, exist_ok=True)
@@ -38,23 +119,32 @@ class CameraService:
         self._frame_timestamps = deque(maxlen=30)
         self.actual_fps: Optional[float] = None
 
-    def _parse_device_index(self, dev_str: str):
-        if dev_str.startswith("/dev/video"):
-            try:
-                return int(dev_str.replace("/dev/video", ""))
-            except ValueError:
-                pass
-        try:
-            return int(dev_str)
-        except ValueError:
-            return dev_str
+    def _open_capture(self):
+        """Try each candidate device; returns (cap, device) or raises."""
+        candidates = camera_candidates(self.configured_device, self.camera_name)
+        for device in candidates:
+            target = open_target(device)
+            cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(target)
+            if cap.isOpened():
+                if device != self.configured_device and self.configured_device:
+                    logger.warning(
+                        f"Camera device '{self.configured_device}' failed; using auto-detected '{device}'."
+                    )
+                return cap, device
+            cap.release()
+        raise RuntimeError(
+            f"Failed to open video capture device (tried {', '.join(candidates)}; "
+            f"CAMERA_NAME='{self.camera_name}')"
+        )
 
     def _capture_loop(self, stop_event: threading.Event):
         logger.info(f"Starting camera capture thread for device {self.device} ({self.width}x{self.height} @ {self.fps} FPS)")
         
         backoff = 1.0
         max_backoff = 10.0
-        dev_target = self._parse_device_index(self.device)
 
         while not stop_event.is_set():
             if not self.enabled:
@@ -66,13 +156,11 @@ class CameraService:
 
             cap = None
             try:
-                # Open VideoCapture using V4L2 backend if available
-                cap = cv2.VideoCapture(dev_target, cv2.CAP_V4L2)
-                if not cap.isOpened():
-                    cap = cv2.VideoCapture(dev_target)
-
-                if not cap.isOpened():
-                    raise RuntimeError(f"Failed to open video capture device '{self.device}'")
+                # Candidates are re-resolved each attempt, so a re-plugged
+                # camera that comes back as a different /dev/videoN is found
+                cap, device = self._open_capture()
+                with self._lock:
+                    self.device = device
 
                 # Configure parameters
                 if self.pixel_format == "MJPG":

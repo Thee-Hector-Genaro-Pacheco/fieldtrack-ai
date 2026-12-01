@@ -55,7 +55,7 @@ Edge-service application for Raspberry Pi GPS telemetry parsing and health statu
 
 ## Configuration
 
-Settings are controlled via environment variables or a `.env` file:
+Settings are controlled via environment variables or `apps/pi-agent/.env`, which the agent loads on its own at startup (no `source .env` needed). Variables already set in the environment take precedence over `.env`.
 
 | Variable | Description | Default |
 |---|---|---|
@@ -67,6 +67,9 @@ Settings are controlled via environment variables or a `.env` file:
 | `RGB_GPIO_PIN` | BCM GPIO pin for RGB LED IN-S signal | `18` |
 | `RGB_PIXEL_COUNT` | Number of addressable RGB pixels | `8` |
 | `RGB_BRIGHTNESS` | Maximum default brightness factor (0.0 to 1.0) | `0.2` |
+| `CAMERA_DEVICE` | Camera path: `/dev/videoN` or a stable `/dev/v4l/by-id/...-video-index0` link. Leave unset to auto-detect by `CAMERA_NAME`; if set but it fails to open, auto-detection is tried next | unset |
+| `CAMERA_NAME` | Camera name matched under `/dev/v4l/by-id` (then `/sys/class/video4linux`) | `Logitech Webcam C930e` |
+| `AGENT_LOCK_FILE` | Single-instance lock; a second agent exits with an error naming the running PID | `/tmp/fieldtrack-agent.lock` |
 
 ---
 
@@ -75,8 +78,10 @@ Settings are controlled via environment variables or a `.env` file:
 Start the FastAPI application with Uvicorn:
 
 ```bash
-uvicorn main:app --host 127.0.0.1 --port 8000
+uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
 ```
+
+`python main.py` does the same (host/port from `AGENT_HOST`/`AGENT_PORT`). On SIGTERM or Ctrl+C the agent ends open camera streams, stops its workers and releases GPIO, the camera, serial and the LEDs. Only one agent can run at a time. To run it as a service, see [`deploy/README.md`](../../deploy/README.md).
 
 ### Main API Endpoints
 
