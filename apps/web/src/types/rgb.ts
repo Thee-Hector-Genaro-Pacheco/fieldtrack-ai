@@ -4,6 +4,16 @@ export interface RGBZoneStatus {
   brightness: number | null;
 }
 
+export type RGBEffectName = 'blink' | 'breathe' | 'color_cycle' | 'rainbow';
+
+export interface RGBEffectStatus {
+  effect: RGBEffectName;
+  colors: [number, number, number][];
+  speed: number;
+  brightness: number;
+  zone: string;
+}
+
 export interface RGBStatusResponse {
   online: boolean;
   mock_mode: boolean;
@@ -17,6 +27,7 @@ export interface RGBStatusResponse {
   color_order: string;
   color: [number, number, number] | null;
   zones: Record<string, RGBZoneStatus>;
+  effect: RGBEffectStatus | null;
 }
 
 export interface RGBColorRequest {
@@ -25,5 +36,15 @@ export interface RGBColorRequest {
   b: number;
   brightness: number;
   // Defaults to "fieldtrack" (the whole 8-LED module) on the agent
+  zone?: string;
+}
+
+export interface RGBEffectRequest {
+  effect: RGBEffectName;
+  // Up to 6 colors; the agent picks defaults when omitted
+  colors?: [number, number, number][];
+  // Seconds per step, 0.1-5.0
+  speed: number;
+  brightness: number;
   zone?: string;
 }

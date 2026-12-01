@@ -2376,3 +2376,71 @@ body {
 .led-error {
   margin-top: 16px;
 }
+
+.led-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.led-effect-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.led-effect-btn.is-active {
+  border-color: var(--color-cyan);
+  color: var(--color-cyan);
+}
+
+/* Swatch previews of the running effect; --led-speed is seconds per step */
+.led-swatch--blink {
+  animation: led-blink calc(var(--led-speed) * 2) steps(1) infinite;
+}
+
+.led-swatch--breathe {
+  animation: led-breathe calc(var(--led-speed) * 2) ease-in-out infinite;
+}
+
+.led-swatch--color_cycle {
+  animation: led-hue calc(var(--led-speed) * 3) linear infinite;
+}
+
+.led-swatch--rainbow {
+  background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) !important;
+  background-size: 200% 100% !important;
+  animation: led-rainbow calc(var(--led-speed) * 8) linear infinite;
+}
+
+@keyframes led-blink {
+  0% { filter: none; }
+  50% { filter: brightness(0); }
+}
+
+@keyframes led-breathe {
+  0%, 100% { filter: brightness(0.1); }
+  50% { filter: none; }
+}
+
+@keyframes led-hue {
+  from { filter: hue-rotate(0deg); }
+  to { filter: hue-rotate(360deg); }
+}
+
+@keyframes led-rainbow {
+  from { background-position: 0% 0; }
+  to { background-position: 100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .led-swatch--blink,
+  .led-swatch--breathe,
+  .led-swatch--color_cycle,
+  .led-swatch--rainbow {
+    animation: none;
+  }
+}

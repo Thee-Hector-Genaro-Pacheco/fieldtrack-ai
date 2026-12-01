@@ -1,10 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lightbulb, AlertTriangle, Power } from 'lucide-react';
-import { fetchRgbStatus, setRgbColor, turnRgbOff } from '../lib/api';
-import type { RGBStatusResponse } from '../types/rgb';
+import { fetchRgbStatus, setRgbColor, setRgbEffect, turnRgbOff } from '../lib/api';
+import type { RGBEffectName, RGBStatusResponse } from '../types/rgb';
 
 const MAX_BRIGHTNESS = 0.2;
 const DEBOUNCE_MS = 100;
+const MIN_SPEED = 0.1;
+const MAX_SPEED = 5.0;
+const DEFAULT_SPEED = 1.0;
+
+const EFFECTS: { id: RGBEffectName | null; label: string }[] = [
+  { id: null, label: 'Solid' },
+  { id: 'blink', label: 'Blink' },
+  { id: 'breathe', label: 'Breathe' },
+  { id: 'color_cycle', label: 'Color Cycle' },
+  { id: 'rainbow', label: 'Rainbow' },
+];
 
 const PRESETS: { label: string; hex: string }[] = [
   { label: 'White', hex: '#ffffff' },
@@ -22,10 +33,28 @@ const hexToRgb = (hex: string) => ({
 const rgbToHex = (r: number, g: number, b: number) =>
   `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 
+const hexToTuple = (hex: string): [number, number, number] => {
+  const { r, g, b } = hexToRgb(hex);
+  return [r, g, b];
+};
+
+// The current color always leads. Color Cycle needs more than one color to
+// cross-fade, so the presets that differ from it follow.
+const effectColors = (effect: RGBEffectName, hex: string): [number, number, number][] | undefined => {
+  if (effect === 'rainbow') return undefined;
+  if (effect === 'color_cycle') {
+    const rest = PRESETS.map((p) => p.hex).filter((p) => p.toLowerCase() !== hex.toLowerCase() && p !== '#ffffff');
+    return [hex, ...rest].map(hexToTuple);
+  }
+  return [hexToTuple(hex)];
+};
+
 export const LedColorPanel: React.FC = () => {
   const [hex, setHex] = useState<string>('#ffffff');
   const [brightness, setBrightness] = useState<number>(MAX_BRIGHTNESS);
   const [isOff, setIsOff] = useState<boolean>(true);
+  const [effect, setEffect] = useState<RGBEffectName | null>(null);
+  const [speed, setSpeed] = useState<number>(DEFAULT_SPEED);
   const [status, setStatus] = useState<RGBStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,10 +78,27 @@ export const LedColorPanel: React.FC = () => {
     }
   }, []);
 
+  // Sends a solid color, or re-sends the running effect with the new settings
   const sendColor = useCallback(
-    (nextHex: string, nextBrightness: number, immediate = false) => {
+    (
+      nextHex: string,
+      nextBrightness: number,
+      immediate = false,
+      nextEffect: RGBEffectName | null = null,
+      nextSpeed: number = DEFAULT_SPEED,
+    ) => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
-      const send = () => run(() => setRgbColor({ ...hexToRgb(nextHex), brightness: nextBrightness }));
+      const send = () =>
+        run(() =>
+          nextEffect
+            ? setRgbEffect({
+                effect: nextEffect,
+                colors: effectColors(nextEffect, nextHex),
+                speed: nextSpeed,
+                brightness: nextBrightness,
+              })
+            : setRgbColor({ ...hexToRgb(nextHex), brightness: nextBrightness }),
+        );
       if (immediate) {
         send();
       } else {
@@ -72,6 +118,12 @@ export const LedColorPanel: React.FC = () => {
           setHex(rgbToHex(...data.color));
           setBrightness(Math.min(MAX_BRIGHTNESS, data.brightness));
           setIsOff(false);
+        } else if (data.current_state === 'effect' && data.effect) {
+          if (data.effect.colors.length > 0) setHex(rgbToHex(...data.effect.colors[0]));
+          setBrightness(Math.min(MAX_BRIGHTNESS, data.effect.brightness));
+          setSpeed(data.effect.speed);
+          setEffect(data.effect.effect);
+          setIsOff(false);
         }
       })
       .catch((err) => {
@@ -86,24 +138,36 @@ export const LedColorPanel: React.FC = () => {
   const handleColorChange = (nextHex: string) => {
     setHex(nextHex);
     setIsOff(false);
-    sendColor(nextHex, brightness);
+    sendColor(nextHex, brightness, false, effect, speed);
   };
 
   const handleBrightnessChange = (nextBrightness: number) => {
     setBrightness(nextBrightness);
     setIsOff(false);
-    sendColor(hex, nextBrightness);
+    sendColor(hex, nextBrightness, false, effect, speed);
   };
 
   const handlePreset = (presetHex: string) => {
     setHex(presetHex);
     setIsOff(false);
-    sendColor(presetHex, brightness, true);
+    sendColor(presetHex, brightness, true, effect, speed);
+  };
+
+  const handleEffect = (nextEffect: RGBEffectName | null) => {
+    setEffect(nextEffect);
+    setIsOff(false);
+    sendColor(hex, brightness, true, nextEffect, speed);
+  };
+
+  const handleSpeedChange = (nextSpeed: number) => {
+    setSpeed(nextSpeed);
+    if (effect && !isOff) sendColor(hex, brightness, false, effect, nextSpeed);
   };
 
   const handleOff = () => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     setIsOff(true);
+    setEffect(null);
     run(turnRgbOff);
   };
 
@@ -126,8 +190,9 @@ export const LedColorPanel: React.FC = () => {
 
       <div className="led-body">
         <div
-          className="led-swatch"
+          className={`led-swatch${!isOff && effect ? ` led-swatch--${effect}` : ''}`}
           style={{
+            ['--led-speed' as string]: `${speed}s`,
             backgroundColor: isOff ? 'var(--bg-primary)' : hex,
             opacity: isOff ? 1 : glow,
             boxShadow: isOff ? 'none' : `0 0 ${Math.round(glow * 28)}px ${hex}`,
@@ -185,6 +250,40 @@ export const LedColorPanel: React.FC = () => {
           <Power size={14} />
           <span>Off</span>
         </button>
+      </div>
+
+      <div className="led-effects">
+        <div className="led-effects-header">
+          <span className="led-field-label font-mono">EFFECTS</span>
+        </div>
+        <div className="led-effect-buttons" role="group" aria-label="LED effect">
+          {EFFECTS.map((e) => {
+            const active = !isOff && effect === e.id;
+            return (
+              <button
+                key={e.label}
+                onClick={() => handleEffect(e.id)}
+                className={`led-preset-btn led-effect-btn${active ? ' is-active' : ''}`}
+                aria-pressed={active}
+              >
+                {e.label}
+              </button>
+            );
+          })}
+        </div>
+        <label className="led-field">
+          <span className="led-field-label font-mono">SPEED {speed.toFixed(1)}s / STEP</span>
+          <input
+            type="range"
+            min={MIN_SPEED}
+            max={MAX_SPEED}
+            step={0.1}
+            value={speed}
+            onChange={(e) => handleSpeedChange(Number(e.target.value))}
+            className="led-brightness-input"
+            aria-label="Effect speed in seconds per step"
+          />
+        </label>
       </div>
 
       {error && (

@@ -1,6 +1,7 @@
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
+from typing_extensions import Annotated
 
 
 class DeviceHealth(BaseModel):
@@ -86,6 +87,14 @@ class RGBZoneStatus(BaseModel):
     brightness: Optional[float] = None
 
 
+class RGBEffectStatus(BaseModel):
+    effect: str
+    colors: List[List[int]]
+    speed: float
+    brightness: float
+    zone: str
+
+
 class RGBStatus(BaseModel):
     online: bool
     mock_mode: bool
@@ -99,11 +108,24 @@ class RGBStatus(BaseModel):
     color_order: str = "GRB"
     color: Optional[List[int]] = None
     zones: Dict[str, RGBZoneStatus] = {}
+    effect: Optional[RGBEffectStatus] = None
 
 
 class RGBColorRequest(BaseModel):
     r: int = Field(..., ge=0, le=255)
     g: int = Field(..., ge=0, le=255)
     b: int = Field(..., ge=0, le=255)
+    brightness: float = Field(0.2, ge=0.0, le=0.2)
+    zone: str = Field("fieldtrack", min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
+
+
+ColorChannel = Annotated[int, Field(ge=0, le=255)]
+EffectColor = Annotated[List[ColorChannel], Field(min_length=3, max_length=3)]
+
+
+class RGBEffectRequest(BaseModel):
+    effect: Literal["blink", "breathe", "color_cycle", "rainbow"]
+    colors: Optional[Annotated[List[EffectColor], Field(min_length=1, max_length=6)]] = None
+    speed: float = Field(1.0, ge=0.1, le=5.0)
     brightness: float = Field(0.2, ge=0.0, le=0.2)
     zone: str = Field("fieldtrack", min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")

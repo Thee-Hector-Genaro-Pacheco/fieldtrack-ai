@@ -1,7 +1,7 @@
 import type { TelemetryResponse } from '../types/telemetry';
 import type { CameraStatusResponse, SnapshotResponse } from '../types/camera';
 import type { MotionStatusResponse, MotionEvent } from '../types/motion';
-import type { RGBStatusResponse, RGBColorRequest } from '../types/rgb';
+import type { RGBStatusResponse, RGBColorRequest, RGBEffectRequest } from '../types/rgb';
 
 const getHost = () =>
   typeof window !== 'undefined' && window.location.hostname
@@ -140,6 +140,16 @@ export function setRgbColor(color: RGBColorRequest): Promise<RGBStatusResponse> 
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(color),
+  });
+}
+
+export function setRgbEffect(effect: RGBEffectRequest): Promise<RGBStatusResponse> {
+  return rgbRequest('/rgb/effect', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(effect),
   });
 }
 

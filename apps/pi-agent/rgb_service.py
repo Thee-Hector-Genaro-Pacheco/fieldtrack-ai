@@ -1,5 +1,6 @@
 import os
 import math
+import colorsys
 import time
 import threading
 import logging
@@ -7,7 +8,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Dict, Iterable, Optional, Tuple, List
 
-from models import RGBStatus, RGBZoneStatus
+from models import RGBEffectStatus, RGBStatus, RGBZoneStatus
 
 logger = logging.getLogger("pi-agent")
 
@@ -34,6 +35,22 @@ COLOR_STATE = "color"
 # Lighting zones are named groups of pixel indices. "fieldtrack" covers the whole
 # Freenove 8-LED module; more zones can be added with RGBService.register_zone().
 DEFAULT_ZONE = "fieldtrack"
+
+# Animated effect set via POST /rgb/effect. Like COLOR_STATE it is a baseline
+# state, so motion/snapshot/boot overrides still play over it and hand back.
+EFFECT_STATE = "effect"
+VALID_EFFECTS = ("blink", "breathe", "color_cycle", "rainbow")
+MAX_EFFECT_COLORS = 6
+MIN_EFFECT_SPEED = 0.1
+MAX_EFFECT_SPEED = 5.0
+DEFAULT_EFFECT_COLORS: Dict[str, List[Tuple[int, int, int]]] = {
+    "blink": [(255, 255, 255)],
+    "breathe": [(255, 255, 255)],
+    "color_cycle": [(255, 0, 0), (0, 255, 0), (0, 0, 255)],
+    "rainbow": [],
+}
+
+Color = Tuple[int, int, int]
 
 MAX_BRIGHTNESS = 0.2
 
@@ -248,6 +265,9 @@ class RGBService:
         self._zones: Dict[str, Tuple[int, ...]] = {DEFAULT_ZONE: tuple(range(self.pixel_count))}
         self._zone_colors: Dict[str, Tuple[Tuple[int, int, int], float]] = {}
 
+        # Active effect (only rendered while the baseline state is EFFECT_STATE)
+        self._effect: Optional[Dict] = None
+
         # State management
         self.online = False
         self.mock_mode = False
@@ -399,6 +419,57 @@ class RGBService:
             self._saved_override_state = None
             logger.info(f"[RGB SERVICE] Zone '{zone}' colour set to ({r}, {g}, {b}) at brightness {brightness}.")
 
+    def set_effect(
+        self,
+        effect: str,
+        colors: Optional[List[Color]] = None,
+        speed: float = 1.0,
+        brightness: Optional[float] = None,
+        zone: str = DEFAULT_ZONE,
+    ) -> None:
+        """Run an animated effect on a zone's pixels as the baseline state.
+
+        speed is seconds per step: one blink phase, one fade direction of breathe,
+        one cross-fade of color_cycle, or one pixel of hue shift for rainbow.
+        """
+        if effect not in VALID_EFFECTS:
+            raise ValueError(f"Invalid effect '{effect}'. Valid effects: {list(VALID_EFFECTS)}")
+        if not MIN_EFFECT_SPEED <= speed <= MAX_EFFECT_SPEED:
+            raise ValueError(f"Speed must be between {MIN_EFFECT_SPEED} and {MAX_EFFECT_SPEED} seconds")
+        if brightness is None:
+            brightness = self.brightness
+        if not 0.0 <= brightness <= MAX_BRIGHTNESS:
+            raise ValueError(f"Brightness must be between 0.0 and {MAX_BRIGHTNESS}")
+        palette = [tuple(c) for c in colors] if colors else list(DEFAULT_EFFECT_COLORS[effect])
+        if len(palette) > MAX_EFFECT_COLORS:
+            raise ValueError(f"At most {MAX_EFFECT_COLORS} colors are allowed")
+        for c in palette:
+            if len(c) != 3 or not all(0 <= v <= 255 for v in c):
+                raise ValueError("Each color must be [r, g, b] with values between 0 and 255")
+
+        with self._lock:
+            if zone not in self._zones:
+                raise UnknownZoneError(f"Unknown zone '{zone}'. Registered zones: {sorted(self._zones)}")
+            self.last_updated_at = datetime.now(timezone.utc)
+            self._effect = {
+                "effect": effect,
+                "colors": palette,
+                "speed": float(speed),
+                "brightness": brightness,
+                "zone": zone,
+                "started_at": time.monotonic(),
+            }
+            self._zone_colors.clear()
+            self._baseline_state = EFFECT_STATE
+            self._override_state = None
+            self._override_expires_at = 0.0
+            self._override_priority = PRIORITY_BASELINE
+            self._saved_override_state = None
+            logger.info(
+                f"[RGB SERVICE] Effect '{effect}' started on zone '{zone}' "
+                f"({len(palette)} colors, {speed}s/step, brightness {brightness})."
+            )
+
     def _apply_override(self, state: str, duration: float, priority: int):
         now = time.time()
 
@@ -464,19 +535,37 @@ class RGBService:
                     brightness=entry[1] if entry else None,
                 )
             default = zones[DEFAULT_ZONE]
+            effect_status = None
+            effect_brightness = None
+            if current_st == EFFECT_STATE and self._effect is not None:
+                effect_status = RGBEffectStatus(
+                    effect=self._effect["effect"],
+                    colors=[list(c) for c in self._effect["colors"]],
+                    speed=self._effect["speed"],
+                    brightness=self._effect["brightness"],
+                    zone=self._effect["zone"],
+                )
+                effect_brightness = self._effect["brightness"]
+            if default.brightness is not None:
+                status_brightness = default.brightness
+            elif effect_brightness is not None:
+                status_brightness = effect_brightness
+            else:
+                status_brightness = self.brightness
             return RGBStatus(
                 online=self.online,
                 mock_mode=self.mock_mode,
                 gpio_pin=self.gpio_pin,
                 pixel_count=self.pixel_count,
                 current_state=current_st,
-                brightness=default.brightness if default.brightness is not None else self.brightness,
+                brightness=status_brightness,
                 last_error=self.last_error,
                 last_updated_at=self.last_updated_at,
                 driver=self.driver_name,
                 color_order=self.color_order,
                 color=default.color,
                 zones=zones,
+                effect=effect_status,
             )
 
     def _get_active_state_unlocked(self) -> str:
@@ -526,10 +615,17 @@ class RGBService:
                     if state == COLOR_STATE
                     else []
                 )
+                effect_frame = None
+                if state == EFFECT_STATE and self._effect is not None:
+                    effect_frame = (
+                        self._effect,
+                        self._zones.get(self._effect["zone"], ()),
+                        time.monotonic() - self._effect["started_at"],
+                    )
 
             if driver is not None:
                 try:
-                    self._render_frame(driver, state, frame_idx, b_factor, zone_frame)
+                    self._render_frame(driver, state, frame_idx, b_factor, zone_frame, effect_frame)
                 except Exception as e:
                     logger.error(f"[RGB SERVICE] Rendering error: {e}")
 
@@ -545,6 +641,7 @@ class RGBService:
         frame_idx: int,
         brightness: float,
         zone_frame: Optional[List[Tuple[Tuple[int, ...], Tuple[int, int, int], float]]] = None,
+        effect_frame: Optional[Tuple[Dict, Tuple[int, ...], float]] = None,
     ):
         n = self.pixel_count
 
@@ -609,8 +706,69 @@ class RGBService:
                     driver.set_pixel(i, *rgb)
             driver.show()
 
+        elif state == EFFECT_STATE:
+            for i in range(n):
+                driver.set_pixel(i, 0, 0, 0)
+            if effect_frame is not None:
+                effect, pixels, elapsed = effect_frame
+                for i, color in zip(pixels, effect_colors(effect, len(pixels), elapsed)):
+                    driver.set_pixel(i, *scale(*color, factor=effect["brightness"]))
+            driver.show()
+
         elif state == "off":
             driver.clear()
+
+
+def _blend(a: Color, b: Color, t: float) -> Color:
+    return (
+        int(round(a[0] + (b[0] - a[0]) * t)),
+        int(round(a[1] + (b[1] - a[1]) * t)),
+        int(round(a[2] + (b[2] - a[2]) * t)),
+    )
+
+
+def effect_colors(effect: Dict, pixel_count: int, elapsed: float) -> List[Color]:
+    """Full-intensity colour for each pixel of an effect `elapsed` seconds after it started.
+
+    Brightness is applied afterwards by the renderer, so this stays a pure function
+    of time and is easy to test.
+    """
+    name = effect["effect"]
+    colors: List[Color] = effect["colors"]
+    speed: float = effect["speed"]
+    steps = elapsed / speed
+    step = int(steps)
+    frac = steps - step
+
+    if name == "blink":
+        # colour 0, off, colour 1, off, ...
+        if step % 2 == 1:
+            color: Color = (0, 0, 0)
+        else:
+            color = colors[(step // 2) % len(colors)]
+        return [color] * pixel_count
+
+    if name == "breathe":
+        # Raised cosine: 0 -> full over one step, full -> 0 over the next
+        level = (1.0 - math.cos(math.pi * steps)) / 2.0
+        return [_blend((0, 0, 0), colors[0], level)] * pixel_count
+
+    if name == "color_cycle":
+        start = colors[step % len(colors)]
+        end = colors[(step + 1) % len(colors)]
+        eased = frac * frac * (3.0 - 2.0 * frac)  # smoothstep
+        return [_blend(start, end, eased)] * pixel_count
+
+    if name == "rainbow":
+        # One full hue wheel spread over the pixels, shifted one pixel per step
+        out: List[Color] = []
+        for i in range(pixel_count):
+            hue = ((i + steps) / pixel_count) % 1.0
+            r, g, b = colorsys.hsv_to_rgb(hue, 1.0, 1.0)
+            out.append((int(round(r * 255)), int(round(g * 255)), int(round(b * 255))))
+        return out
+
+    return [(0, 0, 0)] * pixel_count
 
 
 _rgb_service: Optional[RGBService] = None
