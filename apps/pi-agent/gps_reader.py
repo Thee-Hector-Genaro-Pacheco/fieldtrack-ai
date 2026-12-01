@@ -1,6 +1,7 @@
 import os
 import random
 import threading
+import time
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -34,6 +35,7 @@ class GPSState:
         self.reconnect_attempts = 0
         self.serial_connected = False
         self.last_error: Optional[str] = None
+        self.bytes_received = 0
         
         self.last_sentence_at = None   # datetime, UTC timezone-aware
         
@@ -274,7 +276,8 @@ class GPSState:
                 cpu_temperature_c=cpu_temp,
                 uptime_seconds=uptime,
                 last_sentence_at=self.last_sentence_at,
-                data_age_seconds=data_age
+                data_age_seconds=data_age,
+                bytes_received=self.bytes_received,
             )
 
             return Telemetry(
@@ -382,6 +385,61 @@ def mock_reader_loop(state: GPSState, stop_event: threading.Event):
             time.sleep(0.1)
 
 
+def extract_nmea(raw: bytes) -> Optional[str]:
+    """Return the NMEA sentence in a raw serial line, or None.
+
+    After a brown-out, break or baud glitch a line can start with noise
+    (NULs, framing garbage) before the '$', so search for it rather than
+    requiring the line to start with it.
+    """
+    text = raw.decode("ascii", errors="ignore")
+    start = text.find("$")
+    if start < 0:
+        return None
+    sentence = text[start:].strip()
+    return sentence if len(sentence) > 1 else None
+
+
+class SerialRateLogger:
+    """Logs bytes/lines/NMEA sentences read per interval, so "serial connected
+    but nothing parsed" can be told apart from "no bytes on the wire"."""
+
+    def __init__(self, port: str, interval: float, clock=time.monotonic):
+        self.port = port
+        self.interval = interval
+        self._clock = clock
+        self._started = clock()
+        self.bytes = 0
+        self.lines = 0
+        self.sentences = 0
+
+    def record(self, nbytes: int, is_sentence: bool) -> None:
+        self.bytes += nbytes
+        if nbytes:
+            self.lines += 1
+        if is_sentence:
+            self.sentences += 1
+
+    def maybe_log(self) -> Optional[str]:
+        if self.interval <= 0:
+            return None
+        elapsed = self._clock() - self._started
+        if elapsed < self.interval:
+            return None
+        msg = (
+            f"[GPS SERIAL] {self.port}: {self.bytes} bytes, {self.lines} lines, "
+            f"{self.sentences} NMEA sentences in the last {elapsed:.0f}s"
+        )
+        if self.bytes == 0:
+            msg += " (no data on the wire: check GPS power, TX->GPIO15 wiring and baud)"
+            logger.warning(msg)
+        else:
+            logger.info(msg)
+        self._started = self._clock()
+        self.bytes = self.lines = self.sentences = 0
+        return msg
+
+
 def serial_reader_loop(state: GPSState, stop_event: threading.Event):
     port = state.port
     baud = int(os.getenv("GPS_BAUD_RATE", "9600"))
@@ -392,8 +450,9 @@ def serial_reader_loop(state: GPSState, stop_event: threading.Event):
     max_backoff = 30.0
     
     import serial
-    import time
-    
+
+    rate_log = SerialRateLogger(port, float(os.getenv("GPS_SERIAL_LOG_SECONDS", "30")))
+
     while not stop_event.is_set():
         try:
             state.serial_connected = False
@@ -404,12 +463,15 @@ def serial_reader_loop(state: GPSState, stop_event: threading.Event):
                 
                 while not stop_event.is_set():
                     line = ser.readline()
+                    rate_log.maybe_log()
                     if not line:
                         continue
+                    state.bytes_received += len(line)
                     try:
-                        decoded_line = line.decode('ascii', errors='ignore').strip()
-                        if decoded_line.startswith('$'):
-                            state.update_from_nmea(decoded_line)
+                        sentence = extract_nmea(line)
+                        rate_log.record(len(line), sentence is not None)
+                        if sentence is not None:
+                            state.update_from_nmea(sentence)
                     except Exception as e:
                         logger.warning(f"Error reading/decoding line from serial port: {e}")
                         state.parse_errors += 1

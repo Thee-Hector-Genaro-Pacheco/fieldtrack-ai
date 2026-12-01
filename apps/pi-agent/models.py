@@ -17,6 +17,8 @@ class DeviceHealth(BaseModel):
     uptime_seconds: float
     last_sentence_at: Optional[datetime]
     data_age_seconds: Optional[float]
+    # Raw serial bytes read since startup, NMEA or not
+    bytes_received: int = 0
 
 
 class Telemetry(BaseModel):
