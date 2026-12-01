@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lightbulb, AlertTriangle, Power } from 'lucide-react';
-import { fetchRgbStatus, setRgbColor, setRgbEffect, turnRgbOff } from '../lib/api';
+import { fetchRgbStatus, setRgbColor, setRgbEffect, setRgbState, turnRgbOff } from '../lib/api';
+import type { RGBAgentState } from '../lib/api';
 import type { RGBEffectName, RGBStatusResponse } from '../types/rgb';
 
 const MAX_BRIGHTNESS = 0.2;
@@ -8,6 +9,19 @@ const DEBOUNCE_MS = 100;
 const MIN_SPEED = 0.1;
 const MAX_SPEED = 5.0;
 const DEFAULT_SPEED = 1.0;
+// Boot, motion and snapshot are short overrides on the agent, so poll status
+// to move the highlight back when they expire.
+const STATUS_POLL_MS = 1000;
+
+const AGENT_STATES: { id: RGBAgentState; label: string }[] = [
+  { id: 'boot', label: 'Boot' },
+  { id: 'healthy', label: 'Healthy' },
+  { id: 'gps_searching', label: 'GPS Searching' },
+  { id: 'motion_detected', label: 'Motion Detected' },
+  { id: 'snapshot', label: 'Snapshot' },
+  { id: 'error', label: 'Error' },
+  { id: 'off', label: 'Off' },
+];
 
 const EFFECTS: { id: RGBEffectName | null; label: string }[] = [
   { id: null, label: 'Solid' },
@@ -135,6 +149,26 @@ export const LedColorPanel: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    const id = setInterval(async () => {
+      if (document.hidden) return;
+      // Drop the poll result if a button/slider request started meanwhile
+      const seq = requestSeq.current;
+      try {
+        const data = await fetchRgbStatus();
+        if (seq === requestSeq.current) {
+          setStatus(data);
+          setError(null);
+        }
+      } catch (err) {
+        if (seq === requestSeq.current) {
+          setError(err instanceof Error ? err.message : 'Pi agent unreachable');
+        }
+      }
+    }, STATUS_POLL_MS);
+    return () => clearInterval(id);
+  }, []);
+
   const handleColorChange = (nextHex: string) => {
     setHex(nextHex);
     setIsOff(false);
@@ -163,6 +197,19 @@ export const LedColorPanel: React.FC = () => {
     setSpeed(nextSpeed);
     if (effect && !isOff) sendColor(hex, brightness, false, effect, nextSpeed);
   };
+
+  // Agent states replace any custom color or effect on the agent
+  const handleAgentState = (state: RGBAgentState) => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    setIsOff(true);
+    setEffect(null);
+    run(() => setRgbState(state));
+  };
+
+  const currentState = status?.current_state ?? null;
+  const activeEffect = currentState === 'effect' ? (status?.effect?.effect ?? null) : null;
+  const isEffectActive = (id: RGBEffectName | null) =>
+    id === null ? currentState === 'color' : activeEffect === id;
 
   const handleOff = () => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
@@ -254,11 +301,32 @@ export const LedColorPanel: React.FC = () => {
 
       <div className="led-effects">
         <div className="led-effects-header">
+          <span className="led-field-label font-mono">ANIMATIONS</span>
+        </div>
+        <div className="led-effect-buttons" role="group" aria-label="Agent LED state">
+          {AGENT_STATES.map((st) => {
+            const active = currentState === st.id;
+            return (
+              <button
+                key={st.id}
+                onClick={() => handleAgentState(st.id)}
+                className={`led-preset-btn led-effect-btn${active ? ' is-active' : ''}`}
+                aria-pressed={active}
+              >
+                {st.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="led-effects">
+        <div className="led-effects-header">
           <span className="led-field-label font-mono">EFFECTS</span>
         </div>
         <div className="led-effect-buttons" role="group" aria-label="LED effect">
           {EFFECTS.map((e) => {
-            const active = !isOff && effect === e.id;
+            const active = isEffectActive(e.id);
             return (
               <button
                 key={e.label}

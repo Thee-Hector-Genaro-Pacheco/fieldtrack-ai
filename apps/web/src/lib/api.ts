@@ -153,6 +153,19 @@ export function setRgbEffect(effect: RGBEffectRequest): Promise<RGBStatusRespons
   });
 }
 
+export type RGBAgentState =
+  | 'boot'
+  | 'healthy'
+  | 'gps_searching'
+  | 'motion_detected'
+  | 'snapshot'
+  | 'error'
+  | 'off';
+
+export function setRgbState(state: RGBAgentState): Promise<RGBStatusResponse> {
+  return rgbRequest(`/rgb/state/${state}`, { method: 'POST' });
+}
+
 export function turnRgbOff(): Promise<RGBStatusResponse> {
   return rgbRequest('/rgb/off', { method: 'POST' });
 }
