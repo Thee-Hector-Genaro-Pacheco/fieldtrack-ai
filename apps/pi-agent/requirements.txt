@@ -19,3 +19,5 @@ httpx==0.27.0
 opencv-python-headless==5.0.0.93
 gpiozero==2.0.1.post3
 lgpio; sys_platform == "linux"
+Adafruit-Blinka-Raspberry-Pi5-Neopixel; sys_platform == "linux" and platform_machine == "aarch64"
+adafruit-circuitpython-pixelbuf
