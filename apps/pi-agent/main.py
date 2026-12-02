@@ -19,7 +19,10 @@ from camera_service import (
     start_camera_service,
     stop_camera_service,
 )
-from lcd_service import start_lcd_service, stop_lcd_service
+from lcd_service import get_lcd_service, start_lcd_service, stop_lcd_service
+from environment_service import get_environment_service, start_environment_service, stop_environment_service
+from weather_service import get_weather_service, start_weather_service, stop_weather_service
+from notification_service import NotificationError, get_notification_service
 from motion_service import (
     get_motion_service,
     start_motion_service,
@@ -31,7 +34,24 @@ from rgb_service import (
     start_rgb_service,
     stop_rgb_service,
 )
-from models import Telemetry, CameraStatus, SnapshotResponse, MotionStatus, MotionEvent, RGBStatus, RGBColorRequest, RGBEffectRequest
+from models import (
+    CameraStatus,
+    EnvironmentHistory,
+    EnvironmentReading,
+    LcdMessageRequest,
+    LcdStatus,
+    MotionEvent,
+    MotionStatus,
+    NotificationSettings,
+    NotificationStatus,
+    NotificationTestResult,
+    RGBColorRequest,
+    RGBEffectRequest,
+    RGBStatus,
+    SnapshotResponse,
+    Telemetry,
+    WeatherCurrent,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -57,6 +77,11 @@ async def lifespan(app: FastAPI):
         start_gps_reader()
         logger.info("Initializing Live Camera service...")
         start_camera_service()
+        logger.info("Initializing environment (DHT11) service...")
+        start_environment_service()
+        logger.info("Initializing weather service...")
+        start_weather_service()
+        get_notification_service()
         logger.info("Initializing LCD service...")
         start_lcd_service()
         logger.info("Initializing PIR Motion Sensor service...")
@@ -72,6 +97,8 @@ async def lifespan(app: FastAPI):
             ("RGB LED", stop_rgb_service),
             ("PIR Motion Sensor", stop_motion_service),
             ("LCD", stop_lcd_service),
+            ("Weather", stop_weather_service),
+            ("Environment", stop_environment_service),
             ("Live Camera", stop_camera_service),
             ("GPS telemetry", stop_gps_reader),
         ):
@@ -124,6 +151,8 @@ def health() -> dict[str, Any]:
     cam_status = get_camera_service().get_status()
     motion_status = get_motion_service().get_status()
     rgb_status = get_rgb_service().get_status()
+    env = get_environment_service().get_reading()
+    lcd = get_lcd_service().get_status()
     return {
         "status": tel.device_health.status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -134,6 +163,9 @@ def health() -> dict[str, Any]:
         "motion_state": motion_status.current_state,
         "rgb_online": rgb_status.online,
         "rgb_state": rgb_status.current_state,
+        "environment_quality": env.quality,
+        "environment_simulated": env.simulated,
+        "lcd_online": lcd.hardware_present,
     }
 
 
@@ -236,6 +268,67 @@ def motion_test() -> MotionEvent:
         return get_motion_service().simulate_motion_event()
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to trigger test motion event: {e}")
+
+
+# Environment (DHT11)
+
+@app.get("/environment/current", response_model=EnvironmentReading)
+def environment_current() -> EnvironmentReading:
+    return get_environment_service().get_reading()
+
+
+@app.get("/environment/history", response_model=EnvironmentHistory)
+def environment_history(hours: float = Query(24.0, gt=0, le=24)) -> EnvironmentHistory:
+    return get_environment_service().get_history(hours)
+
+
+# Weather
+
+@app.get("/weather/current", response_model=WeatherCurrent)
+def weather_current() -> WeatherCurrent:
+    return get_weather_service().get_current()
+
+
+# LCD
+
+@app.get("/lcd/status", response_model=LcdStatus)
+def lcd_status() -> LcdStatus:
+    return get_lcd_service().get_status()
+
+
+@app.post("/lcd/message", response_model=LcdStatus)
+def lcd_message(req: LcdMessageRequest) -> LcdStatus:
+    try:
+        return get_lcd_service().show_message(req.line1, req.line2, req.duration_seconds)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/lcd/message", response_model=LcdStatus)
+def lcd_message_clear() -> LcdStatus:
+    return get_lcd_service().clear_message()
+
+
+# Notifications
+
+@app.get("/notifications/settings", response_model=NotificationStatus)
+def notifications_settings() -> NotificationStatus:
+    return get_notification_service().get_status()
+
+
+@app.post("/notifications/settings", response_model=NotificationStatus)
+def notifications_settings_update(settings: NotificationSettings) -> NotificationStatus:
+    service = get_notification_service()
+    service.update_settings(settings)
+    return service.get_status()
+
+
+@app.post("/notifications/test", response_model=NotificationTestResult)
+def notifications_test() -> NotificationTestResult:
+    try:
+        return get_notification_service().send_test()
+    except NotificationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 # RGB Routes

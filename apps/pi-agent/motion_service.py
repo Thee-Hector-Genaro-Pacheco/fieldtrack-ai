@@ -151,15 +151,24 @@ class MotionService:
             else:
                 self.last_cleared_at = ts
 
-        # Trigger LCD & RGB notifications
+        # LCD alert and LED flash last for the motion cooldown, then the
+        # display and LEDs return to what they were doing
         lcd = get_lcd_service()
         if is_motion_active:
-            lcd.notify_motion(ts.strftime("%H:%M:%S"))
+            lcd.notify_motion(ts=ts, duration=self.cooldown_seconds)
             try:
                 from rgb_service import get_rgb_service
-                get_rgb_service().trigger_motion_detected()
+                get_rgb_service().trigger_motion_detected(duration=self.cooldown_seconds)
             except Exception:
                 pass
+
+        # Push alert for real PIR motion only (not /motion/test)
+        if event_type == "motion_started" and not is_simulated:
+            try:
+                from notification_service import get_notification_service
+                get_notification_service().notify_motion(ts)
+            except Exception as e:
+                logger.warning(f"[MOTION] Notification dispatch failed: {e}")
 
 
         # Auto-snapshot integration on motion start
@@ -173,7 +182,7 @@ class MotionService:
                         snapshot_filename = snap_res.filename
                         snapshot_url = snap_res.url
                         self.last_snapshot_at = now_mono
-                        lcd.notify_snapshot(ts.strftime("%H:%M:%S"))
+                        lcd.notify_snapshot(ts.astimezone().strftime("%H:%M:%S"))
                 except Exception as snap_err:
                     logger.warning(f"[MOTION SNAPSHOT] Auto-snapshot capture skipped/failed: {snap_err}")
 

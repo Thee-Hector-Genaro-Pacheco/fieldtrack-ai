@@ -69,9 +69,35 @@ Settings are controlled via environment variables or `apps/pi-agent/.env`, which
 | `RGB_BRIGHTNESS` | Maximum default brightness factor (0.0 to 1.0) | `0.2` |
 | `CAMERA_DEVICE` | Camera path: `/dev/videoN` or a stable `/dev/v4l/by-id/...-video-index0` link. Leave unset to auto-detect by `CAMERA_NAME`; if set but it fails to open, auto-detection is tried next | unset |
 | `CAMERA_NAME` | Camera name matched under `/dev/v4l/by-id` (then `/sys/class/video4linux`) | `Logitech Webcam C930e` |
+| `ENV_SENSOR` | DHT11 source: `auto` (kernel IIO if present, else simulated), `iio`, `mock` | `auto` |
+| `ENV_POLL_SECONDS` | DHT11 read interval (never below 2 s) | `5` |
+| `ENV_STALE_AFTER_SECONDS` | Age after which the reading is reported `stale` | `60` |
+| `LCD_I2C_ADDRESS` | PCF8574 address (hex); unset scans `0x20-0x27` and `0x38-0x3F` | unset |
+| `LCD_PAGE_SECONDS` / `LCD_TEMP_UNIT` | Rotation page time / `C` or `F` on the LCD | `4` / `C` |
+| `WEATHER_LAT` / `WEATHER_LON` | Weather location fallback when there's no live GPS fix (rounded to 2 decimals before use) | unset |
+| `WEATHER_REFRESH_SECONDS` | Open-Meteo refresh interval | `900` |
+| `NTFY_SERVER` / `NTFY_TOPIC` / `NTFY_TOKEN` | ntfy delivery for motion alerts (see warning below) | `https://ntfy.sh` / unset / unset |
+| `NOTIFY_ARMED` / `NOTIFY_COOLDOWN_SECONDS` | Initial armed state / minimum time between alerts | `false` / `300` |
+| `NOTIFY_QUIET_START` / `NOTIFY_QUIET_END` | Local `HH:MM` window with no alerts (may cross midnight) | unset |
 | `AGENT_LOCK_FILE` | Single-instance lock; a second agent exits with an error naming the running PID | `/tmp/fieldtrack-agent.lock` |
 
 ---
+
+### DHT11 (temperature/humidity)
+
+Python can't meet the DHT11's microsecond timing reliably on a Pi 5, so the agent reads the kernel's `dht11` IIO driver. Add this line to `/boot/firmware/config.txt` and reboot:
+
+```
+dtoverlay=dht11,gpiopin=4
+```
+
+Readings then appear under `/sys/bus/iio/devices/iio:deviceN/` (`in_temp_input`, `in_humidityrelative_input`, in thousandths). A bare 4-pin DHT11 needs a 4.7–10 kΩ pull-up from DATA to 3.3 V; 3-pin breakout boards usually have one. Without the overlay the agent serves simulated readings, clearly flagged `simulated: true`.
+
+### Notifications (ntfy)
+
+> **Warning:** topics on the public `ntfy.sh` server have no password. Anyone who knows or guesses the topic name can read every alert and post fake ones. Use a long random topic, keep it only in `.env`, and never commit it.
+
+Alerts are text only (`Motion detected at HH:MM:SS`), with no snapshots or coordinates. Providers implement `NotificationProvider` in `notification_service.py`, so an Apple push (APNs) provider for an iOS app can be added alongside ntfy.
 
 ## Running the Service
 
@@ -92,6 +118,10 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
 - **POST `/rgb/state/{state}`**: Sets the active RGB LED state (`boot`, `healthy`, `gps_searching`, `motion_detected`, `snapshot`, `error`, `off`).
 - **POST `/rgb/test`**: Triggers a test animation pattern.
 - **POST `/rgb/off`**: Turns off all RGB pixels.
+- **GET `/environment/current`**, **GET `/environment/history?hours=24`**: DHT11 reading (median-filtered, with `quality` good/stale/error and `simulated`) and a per-minute 24-hour history.
+- **GET `/weather/current`**: Outdoor weather from Open-Meteo; `stale: true` when the last fetch failed or is old.
+- **GET `/lcd/status`**, **POST `/lcd/message`** (`{"line1", "line2", "duration_seconds"}`, max 16 chars per line), **DELETE `/lcd/message`**: LCD preview, custom message, back to rotation.
+- **GET/POST `/notifications/settings`**, **POST `/notifications/test`**: Armed state, cooldown, quiet hours; send a test alert.
 
 
 ---

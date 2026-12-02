@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTelemetry } from '../hooks/useTelemetry';
 import { useApiHealth } from '../hooks/useApiHealth';
 import { API_BASE_URL } from '../lib/api';
@@ -10,9 +10,33 @@ import { CameraPanel } from './CameraPanel';
 import { MotionPanel } from './MotionPanel';
 import { HandCounterPanel } from './HandCounterPanel';
 import { LedColorPanel } from './LedColorPanel';
-import { AlertTriangle, ShieldAlert, AlertCircle, WifiOff, Terminal } from 'lucide-react';
+import { EnvironmentCard } from './EnvironmentCard';
+import { WeatherCard } from './WeatherCard';
+import { LcdCard } from './LcdCard';
+import { NotificationsCard } from './NotificationsCard';
+import type { TempUnit } from '../lib/units';
+import { AlertTriangle, ShieldAlert, AlertCircle, WifiOff, Terminal, Sofa, Server } from 'lucide-react';
+
+const UNIT_KEY = 'fieldtrack.tempUnit';
+
+const readUnit = (): TempUnit => {
+  try {
+    return localStorage.getItem(UNIT_KEY) === 'C' ? 'C' : 'F';
+  } catch {
+    return 'F';
+  }
+};
 
 export const TelemetryDashboard: React.FC = () => {
+  const [unit, setUnitState] = useState<TempUnit>(readUnit);
+  const setUnit = (next: TempUnit) => {
+    setUnitState(next);
+    try {
+      localStorage.setItem(UNIT_KEY, next);
+    } catch {
+      // Storage unavailable (private mode); the toggle still works for this visit
+    }
+  };
   const { data, loading: telemetryLoading } = useTelemetry(2000);
   const apiHealth = useApiHealth(3000, 3);
 
@@ -102,14 +126,35 @@ export const TelemetryDashboard: React.FC = () => {
         )}
       </div>
 
-      <main className="dashboard-grid">
-        <HandCounterPanel />
-        <PositionPanel data={data} loading={loading} />
-        <DeviceHealthPanel data={data} loading={loading} />
-        <MotionPanel />
-        <CameraPanel />
-        <MapPanel data={data} loading={loading} />
-        <LedColorPanel />
+      <main className="home-sections">
+        <section className="home-section" aria-labelledby="room-living">
+          <header className="home-section-header">
+            <Sofa size={22} className="cyan-glow" />
+            <h2 id="room-living" className="home-section-title">Living Room</h2>
+          </header>
+          <div className="dashboard-grid">
+            <EnvironmentCard unit={unit} onUnitChange={setUnit} />
+            <WeatherCard unit={unit} />
+            <LcdCard />
+            <LedColorPanel />
+            <MotionPanel />
+            <NotificationsCard />
+            <HandCounterPanel />
+            <CameraPanel />
+          </div>
+        </section>
+
+        <section className="home-section" aria-labelledby="room-system">
+          <header className="home-section-header">
+            <Server size={22} className="orange-glow" />
+            <h2 id="room-system" className="home-section-title">System</h2>
+          </header>
+          <div className="dashboard-grid">
+            <PositionPanel data={data} loading={loading} />
+            <DeviceHealthPanel data={data} loading={loading} />
+            <MapPanel data={data} loading={loading} />
+          </div>
+        </section>
       </main>
 
       {/* Privacy Notice Banner */}

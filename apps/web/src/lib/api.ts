@@ -2,6 +2,16 @@ import type { TelemetryResponse } from '../types/telemetry';
 import type { CameraStatusResponse, SnapshotResponse } from '../types/camera';
 import type { MotionStatusResponse, MotionEvent } from '../types/motion';
 import type { RGBStatusResponse, RGBColorRequest, RGBEffectRequest } from '../types/rgb';
+import type {
+  EnvironmentHistory,
+  EnvironmentReading,
+  LcdMessageRequest,
+  LcdStatus,
+  NotificationSettings,
+  NotificationStatus,
+  NotificationTestResult,
+  WeatherCurrent,
+} from '../types/home';
 
 const getHost = () =>
   typeof window !== 'undefined' && window.location.hostname
@@ -169,3 +179,44 @@ export function setRgbState(state: RGBAgentState): Promise<RGBStatusResponse> {
 export function turnRgbOff(): Promise<RGBStatusResponse> {
   return rgbRequest('/rgb/off', { method: 'POST' });
 }
+
+// Shared request helper for the smart-home endpoints: surfaces FastAPI's
+// error detail (including 422 validation messages) as the Error message
+async function agentRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, init);
+  } catch {
+    throw new Error(`Pi agent unreachable at ${API_BASE_URL}`);
+  }
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    const detail = Array.isArray(errorData.detail)
+      ? errorData.detail.map((d: { msg?: string }) => d.msg).join(', ')
+      : errorData.detail;
+    throw new Error(detail || `HTTP error! status: ${response.status}`);
+  }
+  return response.json();
+}
+
+const jsonPost = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const fetchEnvironment = () => agentRequest<EnvironmentReading>('/environment/current');
+export const fetchEnvironmentHistory = (hours = 24) =>
+  agentRequest<EnvironmentHistory>(`/environment/history?hours=${hours}`);
+
+export const fetchWeather = () => agentRequest<WeatherCurrent>('/weather/current');
+
+export const fetchLcdStatus = () => agentRequest<LcdStatus>('/lcd/status');
+export const sendLcdMessage = (msg: LcdMessageRequest) => agentRequest<LcdStatus>('/lcd/message', jsonPost(msg));
+export const clearLcdMessage = () => agentRequest<LcdStatus>('/lcd/message', { method: 'DELETE' });
+
+export const fetchNotificationStatus = () => agentRequest<NotificationStatus>('/notifications/settings');
+export const saveNotificationSettings = (settings: NotificationSettings) =>
+  agentRequest<NotificationStatus>('/notifications/settings', jsonPost(settings));
+export const sendTestNotification = () =>
+  agentRequest<NotificationTestResult>('/notifications/test', { method: 'POST' });

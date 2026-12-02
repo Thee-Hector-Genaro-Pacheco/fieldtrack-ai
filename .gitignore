@@ -23,3 +23,6 @@ apps/pi-agent/snapshots/
 
 # macOS
 .DS_Store
+
+# Pi agent runtime state (notification settings)
+apps/pi-agent/data/

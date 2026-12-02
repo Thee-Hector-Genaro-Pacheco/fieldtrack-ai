@@ -499,9 +499,9 @@ class RGBService:
             self._baseline_state = "healthy"
             self._apply_override("boot", duration=2.0, priority=PRIORITY_BOOT)
 
-    def trigger_motion_detected(self):
+    def trigger_motion_detected(self, duration: float = 3.0):
         with self._lock:
-            self._apply_override("motion_detected", duration=3.0, priority=PRIORITY_MOTION)
+            self._apply_override("motion_detected", duration=max(0.5, duration), priority=PRIORITY_MOTION)
 
     def trigger_snapshot_flash(self):
         with self._lock:

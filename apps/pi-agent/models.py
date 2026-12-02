@@ -131,3 +131,120 @@ class RGBEffectRequest(BaseModel):
     speed: float = Field(1.0, ge=0.1, le=5.0)
     brightness: float = Field(0.2, ge=0.0, le=0.2)
     zone: str = Field("fieldtrack", min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$")
+
+
+# --- Environment (DHT11) ---------------------------------------------------
+
+class EnvironmentReading(BaseModel):
+    temperature_c: Optional[float] = None
+    humidity_pct: Optional[float] = None
+    comfort: Optional[Literal["dry", "comfortable", "humid"]] = None
+    # good: fresh reading; stale: last good reading too old; error: never read
+    quality: Literal["good", "stale", "error"]
+    simulated: bool
+    sensor: str = "DHT11"
+    driver: str
+    gpio_pin: int
+    last_read_at: Optional[datetime] = None
+    age_seconds: Optional[float] = None
+    consecutive_failures: int = 0
+    total_reads: int = 0
+    failed_reads: int = 0
+    last_error: Optional[str] = None
+
+
+class EnvironmentPoint(BaseModel):
+    timestamp: datetime
+    temperature_c: float
+    humidity_pct: float
+
+
+class EnvironmentHistory(BaseModel):
+    hours: float
+    bucket_seconds: int
+    simulated: bool
+    points: List[EnvironmentPoint]
+
+
+# --- Weather -----------------------------------------------------------------
+
+class WeatherCurrent(BaseModel):
+    status: Literal["ok", "stale", "unavailable", "no_location", "disabled"]
+    stale: bool
+    temperature_c: Optional[float] = None
+    apparent_temperature_c: Optional[float] = None
+    humidity_pct: Optional[float] = None
+    wind_speed_kmh: Optional[float] = None
+    weather_code: Optional[int] = None
+    condition: Optional[str] = None
+    icon: Optional[str] = None
+    is_day: Optional[bool] = None
+    high_c: Optional[float] = None
+    low_c: Optional[float] = None
+    observed_at: Optional[str] = None
+    fetched_at: Optional[datetime] = None
+    age_seconds: Optional[float] = None
+    # gps | last_gps | config; coordinates themselves are never returned
+    location_source: Optional[str] = None
+    last_error: Optional[str] = None
+    next_fetch_at: Optional[datetime] = None
+    provider: str = "open-meteo"
+
+
+# --- LCD -----------------------------------------------------------------------
+
+LcdLine = Annotated[str, Field(max_length=16, pattern=r"^[\x20-\x7E°]*$")]
+
+
+class LcdMessageRequest(BaseModel):
+    line1: LcdLine = ""
+    line2: LcdLine = ""
+    duration_seconds: int = Field(30, ge=1, le=3600)
+
+
+class LcdStatus(BaseModel):
+    enabled: bool
+    hardware_present: bool
+    mock_mode: bool
+    i2c_bus: int
+    i2c_address: Optional[str] = None
+    line1: str
+    line2: str
+    mode: Literal["rotation", "message", "alert"]
+    page: Optional[str] = None
+    pages: List[str]
+    page_seconds: float
+    message_expires_at: Optional[datetime] = None
+    alert_expires_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+
+
+# --- Notifications ---------------------------------------------------------------
+
+HHMM = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+class NotificationSettings(BaseModel):
+    armed: bool = False
+    cooldown_seconds: int = Field(300, ge=0, le=86400)
+    # Local time, HH:MM; both set and different = quiet window (may cross midnight)
+    quiet_start: Optional[HHMM] = None
+    quiet_end: Optional[HHMM] = None
+
+
+class NotificationStatus(BaseModel):
+    settings: NotificationSettings
+    providers: List[str]
+    configured_providers: List[str]
+    in_quiet_hours: bool
+    cooldown_remaining_seconds: float
+    last_alert_at: Optional[datetime] = None
+    last_result: Optional[str] = None
+    last_error: Optional[str] = None
+    last_test_at: Optional[datetime] = None
+
+
+class NotificationTestResult(BaseModel):
+    sent: bool
+    providers: List[str]
+    sent_at: datetime
