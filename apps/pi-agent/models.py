@@ -248,3 +248,15 @@ class NotificationTestResult(BaseModel):
     sent: bool
     providers: List[str]
     sent_at: datetime
+
+
+# Auth
+
+class LoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class AuthSession(BaseModel):
+    authenticated: bool
+    expires_at: Optional[datetime] = None
+    auth_disabled: bool = False

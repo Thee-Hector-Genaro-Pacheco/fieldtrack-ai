@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { API_BASE_URL, fetchHealth, type HealthResponse } from '../lib/api';
+import { API_LABEL, fetchHealth, type HealthResponse } from '../lib/api';
 
 export interface UseApiHealthResult {
   isConnected: boolean;
@@ -68,6 +68,6 @@ export function useApiHealth(intervalMs = 3000, failureThreshold = 3): UseApiHea
     error,
     consecutiveFailures,
     lastSuccessTime,
-    apiUrl: API_BASE_URL,
+    apiUrl: API_LABEL,
   };
 }

@@ -79,6 +79,12 @@ Settings are controlled via environment variables or `apps/pi-agent/.env`, which
 | `NTFY_SERVER` / `NTFY_TOPIC` / `NTFY_TOKEN` | ntfy delivery for motion alerts (see warning below) | `https://ntfy.sh` / unset / unset |
 | `NOTIFY_ARMED` / `NOTIFY_COOLDOWN_SECONDS` | Initial armed state / minimum time between alerts | `false` / `300` |
 | `NOTIFY_QUIET_START` / `NOTIFY_QUIET_END` | Local `HH:MM` window with no alerts (may cross midnight) | unset |
+| `AGENT_PASSWORD_HASH` | scrypt hash of the dashboard password; set it with `.venv/bin/python auth.py set-password`. Unset means nobody can log in | unset |
+| `AUTH_SESSION_DAYS` | Login lifetime | `30` |
+| `AUTH_COOKIE_SECURE` | `auto` marks the cookie Secure when the request came over HTTPS; `true`/`false` force it | `auto` |
+| `AUTH_DISABLED` | `true` turns login off entirely. Local development only | `false` |
+| `WEB_DIST_DIR` | Built dashboard served at `/` | `web_dist` |
+| `CORS_ALLOWED_ORIGINS` | Off by default (the dashboard is same-origin) | unset |
 | `AGENT_LOCK_FILE` | Single-instance lock; a second agent exits with an error naming the running PID | `/tmp/fieldtrack-agent.lock` |
 
 ---
@@ -99,6 +105,18 @@ Readings then appear under `/sys/bus/iio/devices/iio:deviceN/` (`in_temp_input`,
 
 Alerts are text only (`Motion detected at HH:MM:SS`), with no snapshots or coordinates. Providers implement `NotificationProvider` in `notification_service.py`, so an Apple push (APNs) provider for an iOS app can be added alongside ntfy.
 
+### Login and the dashboard
+
+The agent serves the built dashboard at `/` and the API on the same origin, so phones need no CORS setup. Build and copy it with `deploy/build-web.sh pi` from the Mac (the Pi has no Node.js).
+
+Every API route, the camera stream, snapshots, `/docs` and any WebSocket need a login session. Only `/auth/*` and the static files the login page needs (`/`, `/assets/*`, `/icons/*`, the manifest and icons) are public, and new routes are protected by default (`auth.py`, `AuthMiddleware`).
+
+- Password: stored only as a scrypt hash in `.env` (`AGENT_PASSWORD_HASH`), set with `.venv/bin/python auth.py set-password`.
+- Session: random token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over HTTPS). The agent keeps only a SHA-256 of each token, in `data/sessions.json`, so logins survive restarts. Changing the password logs everyone out.
+- Rate limit: 5 failed logins per IP per 5 minutes (20 overall), then `429` with `Retry-After`.
+
+Unauthenticated HTTP requests get `401 {"detail":"Not authenticated"}`; WebSocket handshakes are refused with close code 1008 (HTTP 403).
+
 ## Running the Service
 
 Start the FastAPI application with Uvicorn:
@@ -110,6 +128,10 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
 `python main.py` does the same (host/port from `AGENT_HOST`/`AGENT_PORT`). On SIGTERM or Ctrl+C the agent ends open camera streams, stops its workers and releases GPIO, the camera, serial and the LEDs. Only one agent can run at a time. To run it as a service, see [`deploy/README.md`](../../deploy/README.md).
 
 ### Main API Endpoints
+
+All need a login session (cookie), except the three `/auth` routes.
+
+- **POST `/auth/login`** (`{"password"}`), **GET `/auth/session`**, **POST `/auth/logout`**: sign in, check the session, sign out.
 
 - **GET `/health`**: Returns system state, telemetry health details, and RGB LED service status.
 - **GET `/telemetry/current`**: Returns structured GPS and device metrics.

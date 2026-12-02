@@ -26,3 +26,6 @@ apps/pi-agent/snapshots/
 
 # Pi agent runtime state (notification settings)
 apps/pi-agent/data/
+
+# Built web dashboard copied into the agent (deploy/build-web.sh)
+apps/pi-agent/web_dist/

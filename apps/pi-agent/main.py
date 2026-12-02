@@ -4,7 +4,7 @@ import asyncio
 from typing import Any, List
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 
@@ -13,6 +13,8 @@ from agent_runtime import InstanceLock, install_shutdown_hook, load_env, shutdow
 # Load .env before any service reads its settings (real env vars still win)
 load_env()
 
+from auth import COOKIE_NAME, AuthMiddleware, get_auth_manager
+from web_static import router as web_router
 from gps_reader import get_telemetry, start_gps_reader, stop_gps_reader
 from camera_service import (
     get_camera_service,
@@ -35,6 +37,8 @@ from rgb_service import (
     stop_rgb_service,
 )
 from models import (
+    AuthSession,
+    LoginRequest,
     CameraStatus,
     EnvironmentHistory,
     EnvironmentReading,
@@ -82,6 +86,7 @@ async def lifespan(app: FastAPI):
         logger.info("Initializing weather service...")
         start_weather_service()
         get_notification_service()
+        get_auth_manager()  # logs a warning now if no password is set
         logger.info("Initializing LCD service...")
         start_lcd_service()
         logger.info("Initializing PIR Motion Sensor service...")
@@ -119,30 +124,90 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Configure CORS middleware to support local frontend connections
-cors_origins_raw = os.getenv(
-    "CORS_ALLOWED_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173,http://192.168.2.2:5173"
-)
-origins = [origin.strip() for origin in cors_origins_raw.split(",") if origin.strip()]
+# Every request needs a login session except the login endpoints and the
+# dashboard's static files (auth.is_public_path)
+app.add_middleware(AuthMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+):5173",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# The dashboard is served from this same origin (and the Vite dev server
+# proxies to it), so CORS is off unless CORS_ALLOWED_ORIGINS is set. Session
+# cookies are SameSite=Strict and won't be sent cross-site anyway.
+cors_origins = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
+# Auth
 
-@app.get("/")
-def root() -> dict[str, str]:
-    return {
-        "service": "FieldTrack AI Pi Agent",
-        "status": "online",
-    }
+def _session_response(expires_at: float | None) -> AuthSession:
+    manager = get_auth_manager()
+    return AuthSession(
+        authenticated=True,
+        expires_at=datetime.fromtimestamp(expires_at, timezone.utc) if expires_at and expires_at != float("inf") else None,
+        auth_disabled=manager.disabled,
+    )
+
+
+@app.post("/auth/login", response_model=AuthSession)
+def auth_login(req: LoginRequest, request: Request, response: Response) -> AuthSession:
+    manager = get_auth_manager()
+    ip = request.client.host if request.client else "unknown"
+    wait = manager.limiter.retry_after(ip)
+    if wait:
+        logger.warning(f"[AUTH] Login rate-limited for {ip} ({wait}s)")
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {wait} s.",
+            headers={"Retry-After": str(wait)},
+        )
+    if manager.disabled:
+        return _session_response(None)
+    if not manager.configured:
+        raise HTTPException(
+            status_code=503,
+            detail="No password is set on the agent. On the Pi run: .venv/bin/python auth.py set-password",
+        )
+    if not manager.check_password(req.password):
+        manager.limiter.record_failure(ip)
+        logger.warning(f"[AUTH] Failed login from {ip}")
+        raise HTTPException(status_code=401, detail="Wrong password")
+
+    manager.limiter.record_success(ip)
+    token, session = manager.sessions.create(manager.session_ttl, manager.fingerprint)
+    response.set_cookie(
+        COOKIE_NAME,
+        token,
+        max_age=int(manager.session_ttl),
+        httponly=True,
+        samesite="strict",
+        secure=manager.secure_cookie(request.url.scheme),
+        path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    logger.info(f"[AUTH] Login from {ip}")
+    return _session_response(session.expires_at)
+
+
+@app.get("/auth/session", response_model=AuthSession)
+def auth_session(request: Request, response: Response) -> AuthSession:
+    session = get_auth_manager().session_for(request.cookies.get(COOKIE_NAME))
+    response.headers["Cache-Control"] = "no-store"
+    if session is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return _session_response(session.expires_at)
+
+
+@app.post("/auth/logout", status_code=204)
+def auth_logout(request: Request) -> Response:
+    get_auth_manager().sessions.revoke(request.cookies.get(COOKIE_NAME))
+    response = Response(status_code=204)
+    response.delete_cookie(COOKIE_NAME, path="/", httponly=True, samesite="strict")
+    return response
 
 
 @app.get("/health")
@@ -393,6 +458,10 @@ def rgb_off() -> RGBStatus:
     rgb = get_rgb_service()
     rgb.turn_off()
     return rgb.get_status()
+
+
+# Dashboard (built web app). Registered last so API routes win.
+app.include_router(web_router)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { LivingRoomSummary, type CardTarget } from './LivingRoomSummary';
 import { useTelemetry } from '../hooks/useTelemetry';
 import { useApiHealth } from '../hooks/useApiHealth';
-import { API_BASE_URL } from '../lib/api';
+import { API_LABEL } from '../lib/api';
 import { Header } from './Header';
 import { PositionPanel } from './PositionPanel';
 import { DeviceHealthPanel } from './DeviceHealthPanel';
@@ -15,9 +16,25 @@ import { WeatherCard } from './WeatherCard';
 import { LcdCard } from './LcdCard';
 import { NotificationsCard } from './NotificationsCard';
 import type { TempUnit } from '../lib/units';
-import { AlertTriangle, ShieldAlert, AlertCircle, WifiOff, Terminal, Sofa, Server } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, AlertCircle, WifiOff, Terminal, Sofa, Server, LayoutGrid, Rows3 } from 'lucide-react';
 
 const UNIT_KEY = 'fieldtrack.tempUnit';
+
+const VIEW_KEY = 'fieldtrack.livingRoomView';
+type RoomView = 'compact' | 'full';
+type Section = 'living' | 'system';
+
+const PHONE_QUERY = '(max-width: 760px)';
+
+const readView = (): RoomView => {
+  try {
+    const saved = localStorage.getItem(VIEW_KEY);
+    if (saved === 'compact' || saved === 'full') return saved;
+  } catch {
+    // fall through to the screen-size default
+  }
+  return typeof window !== 'undefined' && window.matchMedia(PHONE_QUERY).matches ? 'compact' : 'full';
+};
 
 const readUnit = (): TempUnit => {
   try {
@@ -27,8 +44,26 @@ const readUnit = (): TempUnit => {
   }
 };
 
-export const TelemetryDashboard: React.FC = () => {
+export const TelemetryDashboard: React.FC<{ onLogout?: () => void }> = ({ onLogout }) => {
   const [unit, setUnitState] = useState<TempUnit>(readUnit);
+  const [view, setViewState] = useState<RoomView>(readView);
+  // Phones show one section at a time (tabs); wider screens show both
+  const [section, setSection] = useState<Section>('living');
+  const setView = (next: RoomView) => {
+    setViewState(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Not persisted; fine for this visit
+    }
+  };
+  const openCard = (target: CardTarget) => {
+    setView('full');
+    // Wait for the full grid to render, then bring the card into view
+    requestAnimationFrame(() =>
+      document.querySelector(`.${target}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    );
+  };
   const setUnit = (next: TempUnit) => {
     setUnitState(next);
     try {
@@ -57,7 +92,7 @@ export const TelemetryDashboard: React.FC = () => {
         <div className="loading-content">
           <div className="loading-spinner"></div>
           <h2 className="loading-title">BOOTSTRAPPING Edge Services</h2>
-          <p className="loading-subtitle">Establishing connection to FieldTrack AI Pi Agent at <code>{API_BASE_URL}</code>...</p>
+          <p className="loading-subtitle">Establishing connection to FieldTrack AI Pi Agent at <code>{API_LABEL}</code>...</p>
           <div className="loading-bar">
             <div className="loading-bar-fill"></div>
           </div>
@@ -68,7 +103,7 @@ export const TelemetryDashboard: React.FC = () => {
 
   return (
     <div className="dashboard-container">
-      <Header data={data} isConnected={isConnected} />
+      <Header data={data} isConnected={isConnected} onLogout={onLogout} />
 
       {/* Dev Diagnostics Panel */}
       {import.meta.env.DEV && (
@@ -93,7 +128,7 @@ export const TelemetryDashboard: React.FC = () => {
           <div className="alert-banner alert-danger animate-pulse">
             <WifiOff size={18} className="alert-icon" />
             <div className="alert-text">
-              <strong>API Connection Loss:</strong> Unable to connect to Pi Agent. Please verify the agent service is running at <code>{API_BASE_URL}</code>.
+              <strong>API Connection Loss:</strong> Unable to connect to Pi Agent. Please verify the agent service is running at <code>{API_LABEL}</code>.
             </div>
           </div>
         )}
@@ -126,25 +161,49 @@ export const TelemetryDashboard: React.FC = () => {
         )}
       </div>
 
+      <nav className="section-tabs" role="tablist" aria-label="Rooms">
+        <button role="tab" aria-selected={section === 'living'} className={section === 'living' ? 'is-active' : ''} onClick={() => setSection('living')}>
+          <Sofa size={18} /> Living Room
+        </button>
+        <button role="tab" aria-selected={section === 'system'} className={section === 'system' ? 'is-active' : ''} onClick={() => setSection('system')}>
+          <Server size={18} /> System
+        </button>
+      </nav>
+
       <main className="home-sections">
-        <section className="home-section" aria-labelledby="room-living">
+        <section className={`home-section${section === 'living' ? '' : ' is-hidden-phone'}`} aria-labelledby="room-living">
           <header className="home-section-header">
             <Sofa size={22} className="cyan-glow" />
             <h2 id="room-living" className="home-section-title">Living Room</h2>
+            <div className="view-toggle" role="group" aria-label="Living Room view">
+              <button aria-pressed={view === 'compact'} className={view === 'compact' ? 'is-active' : ''} onClick={() => setView('compact')}>
+                <Rows3 size={16} /> Compact
+              </button>
+              <button aria-pressed={view === 'full'} className={view === 'full' ? 'is-active' : ''} onClick={() => setView('full')}>
+                <LayoutGrid size={16} /> Full
+              </button>
+            </div>
           </header>
-          <div className="dashboard-grid">
-            <EnvironmentCard unit={unit} onUnitChange={setUnit} />
-            <WeatherCard unit={unit} />
-            <LcdCard />
-            <LedColorPanel />
-            <MotionPanel />
-            <NotificationsCard />
-            <HandCounterPanel />
-            <CameraPanel />
-          </div>
+          {view === 'compact' ? (
+            <div className="compact-room">
+              <LivingRoomSummary unit={unit} onOpen={openCard} />
+              <CameraPanel />
+            </div>
+          ) : (
+            <div className="dashboard-grid">
+              <EnvironmentCard unit={unit} onUnitChange={setUnit} />
+              <WeatherCard unit={unit} />
+              <LcdCard />
+              <LedColorPanel />
+              <MotionPanel />
+              <NotificationsCard />
+              <HandCounterPanel />
+              <CameraPanel />
+            </div>
+          )}
         </section>
 
-        <section className="home-section" aria-labelledby="room-system">
+        <section className={`home-section${section === 'system' ? '' : ' is-hidden-phone'}`} aria-labelledby="room-system">
           <header className="home-section-header">
             <Server size={22} className="orange-glow" />
             <h2 id="room-system" className="home-section-title">System</h2>

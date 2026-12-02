@@ -18,7 +18,7 @@ A polished, responsive, dark industrial dashboard built with React, TypeScript, 
 ## File Structure
 
 - `src/types/telemetry.ts`: TypeScript data models matching the Pi agent API.
-- `src/lib/api.ts`: API client accessing `VITE_PI_AGENT_API_URL`.
+- `src/lib/api.ts`: API client. Calls the agent on the page's own origin; a 401 sends the app back to the login screen.
 - `src/hooks/useTelemetry.ts`: React hook managing the 2-second interval polling.
 - `src/components/StatusBadge.tsx`: Reusable status indicator badge with glowing LED behavior.
 - `src/components/MetricCard.tsx`: Reusable grid card for single telemetry data points.
@@ -29,11 +29,15 @@ A polished, responsive, dark industrial dashboard built with React, TypeScript, 
 
 ## Local Configuration
 
-Create a `.env` file in `apps/web/` to define the API url:
+In production the Pi agent serves this app (`deploy/build-web.sh pi`), so the API is same-origin.
+
+For `npm run dev`, Vite proxies the agent's API paths to the Pi so the login cookie (SameSite=Strict) works on `localhost:5173`. The target defaults to `http://pacific-core-01.local:8000`; override it in `apps/web/.env.local`:
 
 ```env
 VITE_PI_AGENT_API_URL=http://192.168.50.2:8000
 ```
+
+Sign in with the same password as on the Pi.
 
 ## Running the Web App
 

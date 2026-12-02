@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { Shield } from 'lucide-react';
+import { LogOut, Shield } from 'lucide-react';
 import type { TelemetryResponse } from '../types/telemetry';
 import { StatusBadge } from './StatusBadge';
 
 interface HeaderProps {
   data: TelemetryResponse | null;
   isConnected: boolean;
+  onLogout?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ data, isConnected }) => {
+export const Header: React.FC<HeaderProps> = ({ data, isConnected, onLogout }) => {
   const [time, setTime] = useState<Date>(new Date());
 
   useEffect(() => {
@@ -93,6 +94,13 @@ export const Header: React.FC<HeaderProps> = ({ data, isConnected }) => {
         <div className="header-clock">{formatClock(time)}</div>
         <div className="header-date">{formatLocalDate(time)}</div>
       </div>
+
+      {onLogout && (
+        <button type="button" className="header-logout" onClick={onLogout} aria-label="Sign out">
+          <LogOut size={18} />
+          <span>Sign out</span>
+        </button>
+      )}
     </header>
   );
 };
